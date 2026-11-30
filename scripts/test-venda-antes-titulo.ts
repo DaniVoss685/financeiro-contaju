@@ -26,7 +26,13 @@ const db: Record<string, any[]> = { contaju_sales: [], contaju_financial_titles:
   if (method === 'GET') {
     const inIds = (url.searchParams.get('id') || '').match(/^in\.\((.*)\)$/);
     const ids = inIds ? inIds[1].split(',').map(x => x.replace(/"/g, '')) : null;
-    const rows = db[table].filter(r => !ids || ids.includes(r.id));
+    const eqv = (k: string) => { const v = url.searchParams.get(k); return v && v.startsWith('eq.') ? v.slice(3) : null; };
+    const cs = url.searchParams.get('title_ids');
+    const csIds: string[] | null = cs && cs.startsWith('cs.') ? JSON.parse(cs.slice(3)) : null;
+    const rows = db[table].filter(r => (!ids || ids.includes(r.id))
+      && (!eqv('contract_id') || r.contract_id === eqv('contract_id'))
+      && (!eqv('competence') || r.competence === eqv('competence'))
+      && (!csIds || csIds.every(x => (r.title_ids || []).includes(x))));
     return new Response(JSON.stringify(rows), { status: 200, headers: { 'content-type': 'application/json' } });
   }
   const rows = [].concat(JSON.parse(String(init?.body || '[]')));
@@ -62,6 +68,17 @@ const check = (ok: boolean, msg: string) => { console.log(`${ok ? 'OK  ' : 'FALH
   check(res.success, `gravação dos títulos deu certo (${res.error || 'ok'})`);
   check(db.contaju_sales.length === 2, `as vendas que faltavam subiram antes (${db.contaju_sales.length} na nuvem)`);
   check(db.contaju_financial_titles.every(t => t.sale_id && t.sale_id.startsWith('sale-ctr-x-')), 'todos os títulos chegaram JÁ ligados à venda');
+
+  // Caso de risco: a nuvem já tem OUTRA venda para o mesmo mês do contrato. Não pode nascer venda em dobro.
+  db.contaju_sales.push({ id: 'sale-outra-2027-01', contract_id: 'ctr-x', competence: '2027-01', title_ids: ['tit-outro'], org_id: ORG });
+  const vendaLocal: any = { ...vendas[0], id: 'sale-ctr-x-2027-01', competence: '2027-01', contractId: 'ctr-x', titleIds: ['tit-x-2027-01'] };
+  store.set('contaju_sales', JSON.stringify([...vendas, vendaLocal]));
+  storage.invalidateCache();
+  const t3: any = { ...titulos[0], id: 'tit-x-2027-01', competence: '2027-01', titleNumber: 'FAT-2027-01', saleId: 'sale-ctr-x-2027-01' };
+  const r3 = await supabaseSync.saveTitlesDirectly([t3]);
+  check(r3.success, 'o lançamento do mês que já tinha outra venda foi gravado (não se perdeu)');
+  check(!db.contaju_sales.some(sv => sv.id === 'sale-ctr-x-2027-01'), 'NÃO subiu segunda venda para o mesmo mês do contrato');
+  check(db.contaju_sales.filter(sv => sv.competence === '2027-01').length === 1, 'continua 1 venda só nesse mês (sem faturamento em dobro)');
 
   console.log(failures === 0 ? '\nTUDO CERTO' : `\n${failures} FALHA(S)`);
   process.exit(failures === 0 ? 0 : 1);
