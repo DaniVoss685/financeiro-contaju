@@ -1530,15 +1530,25 @@ class SupabaseSyncService {
         let payload = chunkItems.map(c => c.row);
         let { error } = await client.from(CONTAJU_TABLES.TITLES).upsert(payload, { onConflict: 'id' });
         if (error && (error as any).code === '23503') {
-          // Alguma venda ligada ao título ainda não existe na nuvem: salva o título sem o vínculo em vez de perder o lote inteiro
-          const saleIds = Array.from(new Set(payload.map((p: any) => p.sale_id).filter(Boolean)));
+          // Alguma venda ligada ao título ainda não existe na nuvem (o título chegou antes da venda):
+          // sobe a venda primeiro (ela existe neste aparelho) e grava o título JÁ ligado a ela.
+          const saleIds = Array.from(new Set(payload.map((p: any) => p.sale_id).filter(Boolean))) as string[];
           let known = new Set<string>();
           if (saleIds.length > 0) {
-            const { data: sales } = await client.from(CONTAJU_TABLES.SALES).select('id').in('id', saleIds as string[]);
-            known = new Set((sales || []).map((x: any) => x.id));
+            known = await this.ensureSalesInCloud(client, saleIds);
           }
-          payload = payload.map((p: any) => (p.sale_id && !known.has(p.sale_id) ? { ...p, sale_id: null } : p));
+          const unlinked = new Set<string>();
+          payload = payload.map((p: any) => {
+            if (p.sale_id && !known.has(p.sale_id)) { unlinked.add(p.id); return { ...p, sale_id: null }; }
+            return p;
+          });
           ({ error } = await client.from(CONTAJU_TABLES.TITLES).upsert(payload, { onConflict: 'id' }));
+          if (!error && unlinked.size > 0) {
+            // Só ficou sem vínculo porque nem o aparelho tinha a venda: não marca como enviado, para o próximo
+            // envio refazer o vínculo assim que a venda existir na nuvem
+            mark(chunkItems.filter(c => !unlinked.has(c.row.id)));
+            continue;
+          }
         }
         if (error) {
           // Uma linha com problema não pode segurar o lote: envia linha por linha (sobe o cliente que faltar)
@@ -2234,6 +2244,25 @@ class SupabaseSyncService {
     return parts;
   }
 
+  /** Garante que as vendas deste aparelho existam na nuvem; devolve os ids que estão lá. */
+  private async ensureSalesInCloud(client: any, saleIds: string[]): Promise<Set<string>> {
+    const known = new Set<string>();
+    try {
+      const { data } = await client.from(CONTAJU_TABLES.SALES).select('id').in('id', saleIds);
+      (data || []).forEach((x: any) => known.add(String(x.id)));
+      const missing = saleIds.filter(id => !known.has(id));
+      if (missing.length === 0) return known;
+      // Só se a cópia deste aparelho é da empresa logada nesta aba (nunca sobe venda de outra empresa)
+      const cacheOrg = localStorage.getItem('contaju_cache_org');
+      if (!getTabOrg() || (cacheOrg && cacheOrg !== getTabOrg())) return known;
+      const local = storage.getSales().filter(sv => missing.includes(sv.id));
+      if (local.length === 0) return known;
+      const { error } = await client.from(CONTAJU_TABLES.SALES).upsert(local.map(mapSaleToDb), { onConflict: 'id' });
+      if (!error) local.forEach(sv => known.add(sv.id));
+    } catch { /* segue: o título sobe sem o vínculo e o vínculo é refeito no próximo envio */ }
+    return known;
+  }
+
   /** Garante que o cliente/fornecedor deste aparelho exista na nuvem (sobe o cadastro se faltar). */
   private async ensureCounterpartyInCloud(client: any, id: string): Promise<boolean> {
     try {
@@ -2318,6 +2347,20 @@ class SupabaseSyncService {
             r = await client.from(table).upsert([{ ...item.row, counterparty_id: null }], { onConflict: 'id' });
           }
         }
+        // Título recusado porque a venda dele ainda não chegou na nuvem: sobe a venda e grava o título já ligado.
+        // Se nem o aparelho tem a venda, grava sem o vínculo e NÃO marca como enviado (o próximo envio religa).
+        let leaveUnmarked = false;
+        if (r.error && (r.error as any).code === '23503' && table === CONTAJU_TABLES.TITLES
+          && /sale_id_fkey/.test(String(r.error.message || '')) && item.row.sale_id) {
+          const known = await this.ensureSalesInCloud(client, [String(item.row.sale_id)]);
+          if (known.has(String(item.row.sale_id))) {
+            r = await client.from(table).upsert([item.row], { onConflict: 'id' });
+          } else {
+            r = await client.from(table).upsert([{ ...item.row, sale_id: null }], { onConflict: 'id' });
+            leaveUnmarked = !r.error;
+          }
+        }
+        if (leaveUnmarked) continue;
         if (r.error) {
           bad++;
           if (!firstMsg) {
