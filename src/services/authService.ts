@@ -30,6 +30,29 @@ export function getOrgs(): OrgInfo[] {
 export function isConsultant(): boolean {
   return localStorage.getItem(KEY_CONSULTANT) === 'true';
 }
+
+/**
+ * A lista de empresas do consultor era montada só no login: empresa criada depois (ex.: um cliente novo que acabou de
+ * entrar) não aparecia no Modo consultoria até sair e entrar de novo. Esta função só ACRESCENTA à lista as empresas
+ * novas; não remove nada, não troca a empresa ativa e não mexe em nenhum dado. Devolve true se entrou alguma empresa.
+ */
+export async function refreshConsultantOrgs(): Promise<boolean> {
+  if (!isConsultant()) return false;
+  const client = getSupabaseClient();
+  if (!client) return false;
+  try {
+    const all = await client.from('contaju_organizations').select('id, name').order('name');
+    if (all.error || !Array.isArray(all.data)) return false;
+    const current = getOrgs();
+    const known = new Set(current.map(o => o.id));
+    const novas = all.data.filter((o: any) => o?.id && !known.has(o.id)).map((o: any) => ({ id: o.id, name: o.name || 'Empresa', role: 'CONSULTOR' }));
+    if (novas.length === 0) return false;
+    localStorage.setItem(KEY_ORGS, JSON.stringify([...current, ...novas]));
+    return true;
+  } catch {
+    return false;
+  }
+}
 export function getActiveOrgId(): string | null {
   return getTabOrg();
 }

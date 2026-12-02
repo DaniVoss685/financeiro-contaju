@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Building2, ArrowRightCircle, MailPlus, UserPlus, History, CheckCircle2, Clock } from 'lucide-react';
 import { Card, Badge, IconTile } from '../Common/ui';
 import { getSupabaseClient } from '../../services/supabaseClient';
-import { getOrgs, getActiveOrgId, switchOrg, type OrgInfo } from '../../services/authService';
+import { getOrgs, getActiveOrgId, switchOrg, refreshConsultantOrgs, type OrgInfo } from '../../services/authService';
 
 interface Invitation {
   email: string;
@@ -87,6 +87,18 @@ export const ConsultoriaView: React.FC = () => {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Empresa criada depois do login (cliente novo que acabou de entrar) passa a aparecer aqui sem precisar sair e entrar
+  const [, setOrgsTick] = useState(0);
+  useEffect(() => {
+    let vivo = true;
+    refreshConsultantOrgs().then(mudou => {
+      if (vivo && mudou) setOrgsTick(t => t + 1);
+    });
+    return () => {
+      vivo = false;
+    };
+  }, []);
 
   const orgName = (id: string) => orgs.find(o => o.id === id)?.name || 'Empresa';
 
