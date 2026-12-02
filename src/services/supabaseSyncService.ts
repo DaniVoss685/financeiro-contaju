@@ -1969,6 +1969,73 @@ class SupabaseSyncService {
     }
   }
 
+  /**
+   * Apaga UMA conta do plano de contas na nuvem, só da empresa aberta nesta aba.
+   * Antes não existia esse caminho: a exclusão sumia da tela mas a conta continuava no banco e voltava ao recarregar.
+   * Trava de segurança (nada é apagado se qualquer uma falhar):
+   *  - a cópia do aparelho tem que ser da mesma empresa da aba (os ids das contas padrão se repetem entre empresas);
+   *  - a conta não pode estar em uso na NUVEM (a cópia do aparelho pode estar desatualizada);
+   *  - o apagar filtra por empresa + id e tem que atingir no máximo 1 linha.
+   * `skipped`: sem conexão com o banco ou sem empresa identificada (modo só neste aparelho) — nada é feito na nuvem.
+   */
+  public async deleteChartAccountDirectly(id: string): Promise<{ success: boolean; skipped?: boolean; error?: string }> {
+    const client = getSupabaseClient();
+    const org = getTabOrg();
+    if (!client || !org) return { success: true, skipped: true };
+    try {
+      const cacheOrg = localStorage.getItem('contaju_cache_org');
+      if (cacheOrg && cacheOrg !== org) return { success: false, error: 'A cópia deste aparelho é de outra empresa. Recarregue a página e tente de novo.' };
+      if (!id) return { success: false, error: 'Conta não identificada.' };
+
+      // 1. Está em uso na nuvem? (o banco já recusa título, compra de cartão e regra de conciliação; movimentação,
+      //    serviço e subconta ele só "desvincularia" em silêncio, por isso conferimos aqui)
+      const count = async (table: string, column: string): Promise<number | null> => {
+        const { count: n, error } = await client.from(table).select('id', { count: 'exact', head: true }).eq(column, id);
+        return error ? null : (n ?? 0);
+      };
+      const checks = await Promise.all([
+        count(CONTAJU_TABLES.TITLES, 'account_id'),
+        count(CONTAJU_TABLES.MOVEMENTS, 'account_id'),
+        count(CONTAJU_TABLES.SERVICES, 'chart_account_id'),
+        count(CONTAJU_TABLES.SERVICES, 'default_account_id'),
+        count(CONTAJU_TABLES.CARD_PURCHASES, 'chart_account_id'),
+        count(CONTAJU_TABLES.RECONCILIATION_RULES, 'chart_account_id'),
+        count(CONTAJU_TABLES.CHART_ACCOUNTS, 'parent_id')
+      ]);
+      if (checks.some(n => n === null)) return { success: false, error: 'Não foi possível conferir se a conta está em uso. Verifique a conexão e tente de novo.' };
+      const emUso = checks.reduce((s: number, n) => s + (n as number), 0);
+      if (emUso > 0) return { success: false, error: `Esta conta está em uso (${emUso} registro(s) na nuvem). Inative ou funda a conta em vez de excluir.` };
+      // Contratos e orçamentos guardam a conta dentro de uma lista (sem vínculo no banco): confere item a item
+      for (const table of [CONTAJU_TABLES.CONTRACTS, CONTAJU_TABLES.BUDGET_PLANS]) {
+        const { data, error } = await this.fetchAllRows(client, table);
+        if (error) return { success: false, error: 'Não foi possível conferir se a conta está em uso. Verifique a conexão e tente de novo.' };
+        if ((data || []).some((r: any) => JSON.stringify(r?.items ?? '').includes(`"${id}"`))) {
+          return { success: false, error: 'Esta conta está em uso em contratos ou orçamentos. Inative ou funda a conta em vez de excluir.' };
+        }
+      }
+
+      // 2. Apaga (o cliente já acrescenta o filtro da empresa; repetimos de forma explícita) e confere o resultado
+      const { data: apagadas, error: delErr } = await client
+        .from(CONTAJU_TABLES.CHART_ACCOUNTS)
+        .delete()
+        .eq('org_id', org)
+        .eq('id', id)
+        .select('id');
+      if (delErr) return { success: false, error: delErr.message };
+      if ((apagadas || []).length > 1) {
+        return { success: false, error: 'O banco tentou apagar mais de uma conta. Nada foi alterado na tela; avise o suporte.' };
+      }
+      // 0 linhas = a conta nunca tinha chegado na nuvem (ou o banco recusou em silêncio): confere que ela não existe lá
+      if ((apagadas || []).length === 0) {
+        const { count: aindaExiste, error: exErr } = await client.from(CONTAJU_TABLES.CHART_ACCOUNTS).select('id', { count: 'exact', head: true }).eq('id', id);
+        if (exErr || (aindaExiste ?? 0) > 0) return { success: false, error: 'O banco não permitiu excluir a conta. Tente de novo.' };
+      }
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Falha ao excluir a conta na nuvem.' };
+    }
+  }
+
   public async saveCompanyDirectly(comp: CompanyProfile): Promise<{ success: boolean; error?: string }> {
     const client = getSupabaseClient();
     if (!client) return { success: false };

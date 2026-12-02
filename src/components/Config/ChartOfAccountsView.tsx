@@ -174,6 +174,10 @@ export const ChartOfAccountsView: React.FC = () => {
     checkResult: null
   });
 
+  // Exclusão de conta ociosa: enquanto apaga na nuvem o botão fica travado; se falhar, o motivo aparece na janela
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+
   // Estados de Arrastar e Soltar (Drag and Drop)
   const [draggedAccountId, setDraggedAccountId] = useState<string | null>(null);
   const [dragOverAccountId, setDragOverAccountId] = useState<string | null>(null);
@@ -751,6 +755,7 @@ export const ChartOfAccountsView: React.FC = () => {
     const usageTotal = usage ? usage.total : 0;
     const safetyResult = checkAccountDeletionSafety(account, accounts, usageTotal);
 
+    setDeleteError('');
     setSafetyModalData({
       isOpen: true,
       account,
@@ -758,9 +763,27 @@ export const ChartOfAccountsView: React.FC = () => {
     });
   };
 
-  const handleConfirmDeleteIdleAccount = () => {
-    if (!safetyModalData.account) return;
+  const handleConfirmDeleteIdleAccount = async () => {
+    if (!safetyModalData.account || isDeletingAccount) return;
     const accountToDelete = safetyModalData.account;
+
+    // Primeiro apaga na nuvem (confere se ninguém usa a conta e se ela é desta empresa). Se não der, NADA muda na tela:
+    // antes a conta sumia só do aparelho e voltava do banco ao recarregar, com a numeração dos grupos bagunçada.
+    setIsDeletingAccount(true);
+    setDeleteError('');
+    try {
+      const { supabaseSync } = await import('../../services/supabaseSyncService');
+      const cloud = await supabaseSync.deleteChartAccountDirectly(accountToDelete.id);
+      if (!cloud.success) {
+        setDeleteError(cloud.error || 'Não foi possível excluir a conta. Tente de novo.');
+        return;
+      }
+    } catch (e: any) {
+      setDeleteError(e?.message || 'Não foi possível excluir a conta. Tente de novo.');
+      return;
+    } finally {
+      setIsDeletingAccount(false);
+    }
 
     const updated = executeDeleteAccount(accounts, accountToDelete.id);
     storage.saveChartAccounts(updated);
@@ -1667,21 +1690,30 @@ export const ChartOfAccountsView: React.FC = () => {
                   </div>
                 </div>
               ) : (
-                <div className="flex justify-end gap-2.5 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setSafetyModalData({ isOpen: false, account: null, checkResult: null })}
-                    className="px-4 py-2 rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-elevated)] cursor-pointer"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleConfirmDeleteIdleAccount}
-                    className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white shadow-xs cursor-pointer transition-colors"
-                  >
-                    Excluir Conta Ociosa
-                  </button>
+                <div className="space-y-3 pt-2">
+                  {deleteError && (
+                    <div role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
+                      {deleteError}
+                    </div>
+                  )}
+                  <div className="flex justify-end gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setSafetyModalData({ isOpen: false, account: null, checkResult: null })}
+                      disabled={isDeletingAccount}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-elevated)] cursor-pointer disabled:opacity-50"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmDeleteIdleAccount}
+                      disabled={isDeletingAccount}
+                      className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white shadow-xs cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      {isDeletingAccount ? 'Excluindo...' : 'Excluir Conta Ociosa'}
+                    </button>
+                  </div>
                 </div>
               )}
 
