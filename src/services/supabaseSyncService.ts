@@ -937,6 +937,11 @@ class SupabaseSyncService {
       };
     }
 
+    // Sem empresa definida nesta aba, o envio sairia sem a empresa e seria recusado: espera o login terminar
+    if (!getTabOrg()) {
+      return { success: false, message: 'Aguardando a empresa do login.', errors: ['Aguardando a empresa do login'], durationMs: 0 };
+    }
+
     // Nunca envia a cópia do aparelho antes de ela ter sido somada com a nuvem nesta abertura:
     // a cópia pode ser de dias atrás e gravaria por cima do que foi pago ou cadastrado em outro aparelho.
     if (storage.isCloudPullInProgress() || !storage.isHydratedFromCloud()) {

@@ -124,6 +124,8 @@ const check = (ok: boolean, msg: string) => { console.log(`${ok ? 'OK  ' : 'FALH
 
 (async () => {
   const { storage } = await import('../src/services/storageService');
+  const { setTabOrg } = await import('../src/services/supabaseClient');
+  setTabOrg('local'); // empresa logada nesta aba (no sistema real é definida no login)
   // Uma rotina de abertura grava a lista de títulos antes de a nuvem ser lida (ex.: geração de recorrentes)
   storage.saveTitles(storage.getTitles());
   await sleep(300);

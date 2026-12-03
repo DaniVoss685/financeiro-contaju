@@ -703,8 +703,11 @@ class StorageService {
 
   private async syncKeyDirectlyToSupabase(key: string, value: any) {
     try {
-      const { isSupabaseConfigured } = await import('./supabaseClient');
+      const { isSupabaseConfigured, getTabOrg } = await import('./supabaseClient');
       if (!isSupabaseConfigured()) return;
+      // Sem empresa definida nesta aba (login ainda terminando, ou saindo) o pedido sairia sem a empresa e o banco
+      // recusaria. Não envia agora: o envio completo depois do login sobe o que ficou (nada se perde).
+      if (!getTabOrg()) return;
 
       const { supabaseSync } = await import('./supabaseSyncService');
 
