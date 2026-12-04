@@ -1505,7 +1505,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                   <div className="flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
                     <span className="font-bold text-xs uppercase tracking-wider text-slate-200">
-                      {simple ? `Parcelas (${calculatedItems.length})` : `Magic Board de Pré-visualização (${calculatedItems.length} títulos gerados)`}
+                      {launchMode === 'RECORRENTE' ? `Prévia dos meses (${calculatedItems.length})` : (simple ? `Parcelas (${calculatedItems.length})` : `Prévia das parcelas (${calculatedItems.length})`)}
                     </span>
                   </div>
                   <span className="text-xs font-mono font-bold text-emerald-400">

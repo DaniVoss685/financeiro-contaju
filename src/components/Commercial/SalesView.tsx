@@ -36,6 +36,7 @@ import { useIsSimpleMode } from '../../hooks/useViewMode';
 import { DateField, MonthField } from '../Common/DateField';
 import { Card, PageToolbar, Button, StatCard, TabPills } from '../Common/ui';
 import { TReceipt, TRepeat, TBriefcase } from '../Common/tileIcons';
+import { TrashModal } from '../Modals/TrashModal';
 
 interface SalesViewProps {
   onOpenBillingModal?: () => void;
@@ -60,6 +61,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ onOpenBillingModal, initia
   const prevMonth = `${prevMonthDate.getFullYear()}-${String(prevMonthDate.getMonth() + 1).padStart(2, '0')}`;
 
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const [isTrashOpen, setIsTrashOpen] = useState(false);
   const [clientModalId, setClientModalId] = useState<string | null>(null);
   const [isClientModalOpen, setIsClientModalOpen] = useState(false);
 
@@ -307,7 +309,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ onOpenBillingModal, initia
       details: `Venda ${saleNum} (${formatBRL(saleAmount)}) excluída do sistema. ${res.deletedTitlesCount} parcela(s) vinculada(s) em aberto removida(s).`
     });
 
-    setSuccessMessage(`✓ Venda ${saleNum} excluída com sucesso! ${res.deletedTitlesCount > 0 ? `(${res.deletedTitlesCount} parcelas em aberto também foram removidas)` : ''}`);
+    setSuccessMessage(`✓ Venda ${saleNum} excluída com sucesso! ${res.deletedTitlesCount > 0 ? `(${res.deletedTitlesCount} parcelas em aberto também foram removidas)` : ''} Dá para recuperar na Lixeira por 30 dias.`);
     setTimeout(() => setSuccessMessage(''), 5000);
 
     if (selectedSaleForDetails && selectedSaleForDetails.id === saleToDelete.id) {
@@ -620,7 +622,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ onOpenBillingModal, initia
       details: `${deletedCount} vendas excluídas em lote do sistema. ${deletedTitlesTotal} parcela(s) vinculada(s) em aberto removida(s).`
     });
 
-    setSuccessMessage(`✓ ${deletedCount} venda(s) excluída(s) em lote com sucesso! (${deletedTitlesTotal} parcelas em aberto removidas)`);
+    setSuccessMessage(`✓ ${deletedCount} venda(s) excluída(s) em lote com sucesso! (${deletedTitlesTotal} parcelas em aberto removidas). Dá para recuperar na Lixeira por 30 dias.`);
     setTimeout(() => setSuccessMessage(''), 5000);
 
     setSelectedSaleIds([]);
@@ -660,10 +662,25 @@ export const SalesView: React.FC<SalesViewProps> = ({ onOpenBillingModal, initia
     <div className="space-y-6">
 
       <PageToolbar description="Vendas geradas por contratos recorrentes e faturamento de serviços avulsos. O contrato gera a venda (receita no DRE) e a venda gera as parcelas a receber (caixa).">
+        <Button
+          variant="secondary"
+          icon={<Trash2 className="w-4 h-4" />}
+          onClick={() => setIsTrashOpen(true)}
+          title="Recuperar vendas excluídas nos últimos 30 dias"
+        >
+          Lixeira
+        </Button>
         <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={openNewSale}>
           {simple ? 'Nova venda' : 'Faturar venda avulsa'}
         </Button>
       </PageToolbar>
+
+      <TrashModal
+        isOpen={isTrashOpen}
+        kind="VENDA"
+        onClose={() => setIsTrashOpen(false)}
+        onRestored={() => setRefreshTrigger(k => k + 1)}
+      />
 
       {saleSuccess && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
@@ -1848,7 +1865,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ onOpenBillingModal, initia
                   className="px-5 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl shadow-md cursor-pointer flex items-center gap-1.5"
                 >
                   <Trash2 className="w-4 h-4" />
-                  Excluir Definitivamente
+                  Excluir
                 </button>
               </div>
             </div>
@@ -1883,7 +1900,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ onOpenBillingModal, initia
               </div>
             </div>
             <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              Tem certeza que deseja excluir definitivamente as <strong>{selectedSaleIds.length}</strong> vendas selecionadas? As parcelas vinculadas em aberto também serão removidas do Contas a Receber.
+              Tem certeza que deseja excluir as <strong>{selectedSaleIds.length}</strong> vendas selecionadas? As parcelas vinculadas em aberto também serão removidas do Contas a Receber. Tudo fica 30 dias na Lixeira, de onde dá para recuperar.
             </p>
             <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
               <button

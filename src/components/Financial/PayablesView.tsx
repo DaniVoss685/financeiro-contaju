@@ -62,6 +62,8 @@ import { MoneyField } from '../Common/MoneyField';
 import { cleanTitleDescription } from '../../utils/titleText';
 import { RecurringSeriesService } from '../../services/recurringSeriesService';
 import { stopForeverSeries } from '../../services/renewalService';
+import { SeriesDeleteModal, SeriesDeleteState, detectSeriesDelete } from '../Modals/SeriesDeleteModal';
+import { TrashModal } from '../Modals/TrashModal';
 import { useIsSimpleMode } from '../../hooks/useViewMode';
 import { FilterChipSelect, FilterChipAmount } from '../Common/FilterChip';
 import { usePersistentState } from '../../hooks/usePersistentState';
@@ -81,7 +83,8 @@ export const PayablesView: React.FC<PayablesViewProps> = ({ onOpenNewTitleModal,
   const [maxAmount, setMaxAmount] = usePersistentState<number>('pagar_max', 0);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [dupOnly, setDupOnly] = useState(false);
-  const [seriesDelete, setSeriesDelete] = useState<{ title: FinancialTitle; nextIds: string[]; allIds: string[] } | null>(null);
+  const [seriesDelete, setSeriesDelete] = useState<SeriesDeleteState | null>(null);
+  const [isTrashOpen, setIsTrashOpen] = useState(false);
   const [statusFilter, setStatusFilter] = usePersistentState<'TODOS' | 'ABERTO' | 'VENCIDO' | 'LIQUIDADO' | 'CANCELADO' | 'CONCILIADO'>('pagar_status', initialSearch ? 'TODOS' : 'ABERTO');
 
   React.useEffect(() => {
@@ -638,6 +641,12 @@ export const PayablesView: React.FC<PayablesViewProps> = ({ onOpenNewTitleModal,
     if (selectedIds.length === 0) return;
     const allTitles = storage.getTitles();
     const targetTitles = allTitles.filter(t => selectedIds.includes(t.id));
+    // Se alguma das selecionadas se repete todo mês, pergunta: só as selecionadas ou também os próximos meses
+    const series = detectSeriesDelete(targetTitles.filter(t => !(t.reconciliationStatus === 'CONCILIADO' || t.reconciledViaBank)));
+    if (series) {
+      setSeriesDelete(series);
+      return;
+    }
     setConfirmModalState({
       isOpen: true,
       mode: 'DELETE',
@@ -676,15 +685,10 @@ export const PayablesView: React.FC<PayablesViewProps> = ({ onOpenNewTitleModal,
       });
       return;
     }
-    try {
-      const series = RecurringSeriesService.detectSeries(t);
-      const nextIds = series.subsequentOpenTitles.filter(x => x.id !== t.id).map(x => x.id);
-      if (series.isSeries && (series.seriesType === 'RECORRENCIA' || series.seriesType === 'CONTRATO') && nextIds.length > 0) {
-        setSeriesDelete({ title: t, nextIds, allIds: series.allSeriesTitles.map(x => x.id) });
-        return;
-      }
-    } catch {
-      // segue com a exclusão simples
+    const series = detectSeriesDelete([t]);
+    if (series) {
+      setSeriesDelete(series);
+      return;
     }
     setConfirmModalState({
       isOpen: true,
@@ -781,7 +785,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({ onOpenNewTitleModal,
       setRefreshKey(k => k + 1);
       setToastMessage({
         type: 'success',
-        text: `${res.deletedCount} despesa(s) excluída(s) com sucesso!${res.affectedSettlements > 0 ? ` (${res.affectedSettlements} pagamento(s) estornado(s))` : ''}`
+        text: `${res.deletedCount} despesa(s) excluída(s) com sucesso!${res.affectedSettlements > 0 ? ` (${res.affectedSettlements} pagamento(s) estornado(s))` : ''} Dá para recuperar na Lixeira por 30 dias.`
       });
     } else {
       const res = storage.batchCancelTitles(ids);
@@ -887,6 +891,14 @@ export const PayablesView: React.FC<PayablesViewProps> = ({ onOpenNewTitleModal,
             { label: 'Exportar para CSV', icon: <Download className="w-4 h-4" />, onClick: handleExportCSV }
           ]}
         />
+        <Button
+          variant="secondary"
+          icon={<Trash2 className="w-4 h-4" />}
+          onClick={() => setIsTrashOpen(true)}
+          title="Recuperar o que foi excluído nos últimos 30 dias"
+        >
+          Lixeira
+        </Button>
         <Button
           variant="secondary"
           icon={<Upload className="w-4 h-4" />}
@@ -1332,7 +1344,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({ onOpenNewTitleModal,
                 type="button"
                 onClick={handleOpenBatchDelete}
                 className="min-h-[40px] px-3 py-2 bg-rose-700/70 hover:bg-rose-700 active:bg-rose-800 text-white rounded-xl text-xs font-bold border border-rose-500/40 transition-colors flex items-center cursor-pointer shrink-0"
-                title="Excluir permanentemente as obrigações selecionadas do sistema"
+                title="Excluir as selecionadas (ficam 30 dias na Lixeira)"
               >
                 <Trash2 className="w-3.5 h-3.5 mr-1" />
                 Excluir
@@ -1825,7 +1837,7 @@ export const PayablesView: React.FC<PayablesViewProps> = ({ onOpenNewTitleModal,
                         title={
                           t.reconciliationStatus === 'CONCILIADO' || t.reconciledViaBank
                             ? 'Bloqueado: despesa já conferida com o banco não pode ser excluída.'
-                            : 'Excluir definitivamente'
+                            : 'Excluir (vai para a Lixeira)'
                         }
                       >
                         <Trash2 className="w-4 h-4" />
@@ -2448,49 +2460,34 @@ export const PayablesView: React.FC<PayablesViewProps> = ({ onOpenNewTitleModal,
         }}
       />
 
-      {/* Conta que se repete todo mês: excluir só este mês ou este e os próximos */}
-      {seriesDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-xs" onClick={() => setSeriesDelete(null)}>
-          <div className="w-full max-w-md rounded-2xl p-7 space-y-5" onClick={e => e.stopPropagation()}>
-            <div className="space-y-1.5">
-              <h2 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">Excluir despesa que se repete</h2>
-              <p className="text-sm text-[var(--text-secondary)]">
-                Esta despesa acontece todo mês. O que você quer fazer com <strong>{seriesDelete.title.description}</strong>?
-              </p>
-            </div>
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  storage.batchCancelTitles([seriesDelete.title.id]);
-                  setSeriesDelete(null);
-                  setRefreshKey(k => k + 1);
-                  setToastMessage({ type: 'success', text: 'Só este mês foi retirado. Os próximos meses continuam.' });
-                }}
-                className="w-full h-12 rounded-xl btn-gold text-sm font-semibold cursor-pointer"
-              >
-                Só este mês
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  stopForeverSeries(seriesDelete.allIds);
-                  storage.batchDeleteTitles([seriesDelete.title.id, ...seriesDelete.nextIds]);
-                  setSeriesDelete(null);
-                  setRefreshKey(k => k + 1);
-                  setToastMessage({ type: 'success', text: 'Este mês e os próximos foram excluídos.' });
-                }}
-                className="w-full h-12 rounded-xl border border-[var(--border-highlight)] text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
-              >
-                Este mês e os próximos
-              </button>
-              <button type="button" onClick={() => setSeriesDelete(null)} className="w-full h-10 text-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer">
-                Cancelar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Conta que se repete todo mês: excluir só o escolhido ou também os próximos meses */}
+      <SeriesDeleteModal
+        state={seriesDelete}
+        noun="despesa"
+        onClose={() => setSeriesDelete(null)}
+        onOnlyChosen={(ids) => {
+          const res = storage.batchDeleteTitles(ids);
+          setSeriesDelete(null);
+          setSelectedIds(prev => prev.filter(id => !ids.includes(id)));
+          setRefreshKey(k => k + 1);
+          setToastMessage({ type: 'success', text: `${res.deletedCount} despesa(s) excluída(s). Os próximos meses continuam. Dá para recuperar na Lixeira por 30 dias.` });
+        }}
+        onWithNext={(ids, allSeriesIds) => {
+          stopForeverSeries(allSeriesIds);
+          const res = storage.batchDeleteTitles(ids);
+          setSeriesDelete(null);
+          setSelectedIds(prev => prev.filter(id => !ids.includes(id)));
+          setRefreshKey(k => k + 1);
+          setToastMessage({ type: 'success', text: `${res.deletedCount} despesa(s) excluída(s), incluindo os próximos meses. Dá para recuperar na Lixeira por 30 dias.` });
+        }}
+      />
+
+      <TrashModal
+        isOpen={isTrashOpen}
+        kind="PAGAR"
+        onClose={() => setIsTrashOpen(false)}
+        onRestored={() => setRefreshKey(k => k + 1)}
+      />
 
       {/* Confirm Batch or Single Delete / Cancel Modal */}
       <ConfirmBatchActionModal

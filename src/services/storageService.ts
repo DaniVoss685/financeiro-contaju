@@ -1785,10 +1785,31 @@ class StorageService {
     const saleToDelete = sales.find(s => s.id === id);
     if (!saleToDelete) return { success: false, deletedTitlesCount: 0 };
 
+    // Lançamentos da venda que serão excluídos junto (os já pagos ficam)
+    const linkedTitleIdsForSale = new Set(saleToDelete.titleIds || []);
+    const titlesForSale = options?.deleteLinkedTitles !== false
+      ? this.getTitles()
+          .filter(t =>
+            t.saleId === id ||
+            linkedTitleIdsForSale.has(t.id) ||
+            (saleToDelete.contractId && (t.originId === saleToDelete.contractId || t.contractId === saleToDelete.contractId) && t.competence === saleToDelete.competence)
+          )
+          .filter(t => t.settlementState !== 'LIQUIDADO')
+      : [];
+    const titleIdsForSale = new Set(titlesForSale.map(t => t.id));
+    const settlementsForSale = this.getSettlements().filter(st => titleIdsForSale.has(st.titleId));
+    const settlementIdsForSale = new Set(settlementsForSale.map(st => st.id));
+    const movementsForSale = this.getMovements().filter(m => m.originType === 'BAIXA_TITULO' && m.originReferenceId && settlementIdsForSale.has(m.originReferenceId));
+
     this.saveSales(sales.filter(s => s.id !== id));
 
+    // Lixeira: cópia da venda com os lançamentos dela (30 dias) ANTES de apagar na nuvem
+    const saleTrashReady: Promise<unknown> = import('./trashService')
+      .then(m => m.addToTrash([m.buildSaleTrashEntry(saleToDelete, titlesForSale, settlementsForSale, movementsForSale)]))
+      .catch(() => {});
+
     // Deleta a venda diretamente do banco de dados Supabase
-    import('./supabaseSyncService').then(({ supabaseSync }) => {
+    saleTrashReady.then(() => import('./supabaseSyncService')).then(({ supabaseSync }) => {
       supabaseSync.deleteSaleDirectly(id);
     }).catch(() => {});
 
@@ -1798,20 +1819,11 @@ class StorageService {
 
     let deletedTitlesCount = 0;
     if (options?.deleteLinkedTitles !== false) {
-      const titles = this.getTitles();
-      const linkedTitleIds = new Set(saleToDelete.titleIds || []);
-      const titleIdsToDelete = titles
-        .filter(t => 
-          t.saleId === id || 
-          linkedTitleIds.has(t.id) || 
-          (saleToDelete.contractId && (t.originId === saleToDelete.contractId || t.contractId === saleToDelete.contractId) && t.competence === saleToDelete.competence)
-        )
-        // Se ainda não estiver liquidado, exclui definitivamente
-        .filter(t => t.settlementState !== 'LIQUIDADO')
-        .map(t => t.id);
+      // Se ainda não estiver liquidado, exclui (a cópia já foi junto com a venda para a lixeira)
+      const titleIdsToDelete = titlesForSale.map(t => t.id);
 
       if (titleIdsToDelete.length > 0) {
-        this.batchDeleteTitles(titleIdsToDelete);
+        this.batchDeleteTitles(titleIdsToDelete, { skipTrash: true });
         deletedTitlesCount = titleIdsToDelete.length;
       }
     }
@@ -2545,7 +2557,7 @@ class StorageService {
   }
 
   // Batch delete titles permanently from storage
-  public batchDeleteTitles(ids: string[]): { deletedCount: number; affectedSettlements: number } {
+  public batchDeleteTitles(ids: string[], options?: { skipTrash?: boolean }): { deletedCount: number; affectedSettlements: number } {
     if (!ids || ids.length === 0) return { deletedCount: 0, affectedSettlements: 0 };
     const setIds = new Set(ids);
     const titles = this.getTitles();
@@ -2571,13 +2583,27 @@ class StorageService {
     const updatedDeleted = Array.from(new Set([...currentDeleted, ...Array.from(validDeleteIds)]));
     this.set(STORAGE_KEYS.DELETED_TITLE_IDS, updatedDeleted);
 
-    // Deleta permanentemente os títulos do banco de dados Supabase
-    import('./supabaseSyncService').then(({ supabaseSync }) => {
-      supabaseSync.deleteTitlesDirectly(Array.from(validDeleteIds));
-    }).catch(() => {});
-
     // 2. Identify linked settlements to reverse balances and clean up
     const linkedSettlements = settlements.filter(s => validDeleteIds.has(s.titleId));
+    const linkedSettlementIdsAll = new Set(linkedSettlements.map(s => s.id));
+    const linkedMovementsAll = movements.filter(m =>
+      m.originType === 'BAIXA_TITULO' && m.originReferenceId && linkedSettlementIdsAll.has(m.originReferenceId)
+    );
+
+    // Lixeira: guarda uma cópia (lançamento + baixas + movimentações) por 30 dias ANTES de apagar na nuvem.
+    // As gravações na nuvem saem uma de cada vez, na ordem: a cópia entra na fila antes da exclusão.
+    const trashReady: Promise<unknown> = options?.skipTrash
+      ? Promise.resolve()
+      : import('./trashService').then(m => m.addToTrash(titlesToDelete.map(t => m.buildTitleTrashEntry(
+          t,
+          linkedSettlements.filter(s => s.titleId === t.id),
+          linkedMovementsAll.filter(mv => linkedSettlements.some(s => s.titleId === t.id && s.id === mv.originReferenceId))
+        )))).catch(() => {});
+
+    // Deleta os títulos do banco de dados Supabase (depois de a cópia ir para a lixeira)
+    trashReady.then(() => import('./supabaseSyncService')).then(({ supabaseSync }) => {
+      supabaseSync.deleteTitlesDirectly(Array.from(validDeleteIds));
+    }).catch(() => {});
     const affectedSettlements = linkedSettlements.length;
 
     if (affectedSettlements > 0) {
@@ -2622,7 +2648,7 @@ class StorageService {
       const removedMovementIds = movements
         .filter(m => m.originType === 'BAIXA_TITULO' && m.originReferenceId && linkedSettlementIds.has(m.originReferenceId))
         .map(m => m.id);
-      import('./supabaseSyncService').then(({ supabaseSync }) => {
+      trashReady.then(() => import('./supabaseSyncService')).then(({ supabaseSync }) => {
         linkedSettlements.forEach(s => supabaseSync.deleteSettlementDirectly(s.id));
         removedMovementIds.forEach(mid => supabaseSync.deleteMovementDirectly(mid));
       }).catch(() => {});

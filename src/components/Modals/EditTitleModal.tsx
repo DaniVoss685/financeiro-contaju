@@ -53,6 +53,7 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
   const [recurringStartMonth, setRecurringStartMonth] = useState('');
   const [recurringOption, setRecurringOption] = useState<'3' | '6' | '9' | '12' | '24' | '36' | 'CUSTOM'>('12');
   const [recurringCustomCount, setRecurringCustomCount] = useState<number>(12);
+  const [recurringDay, setRecurringDay] = useState<number>(10);
 
   // Quick account creation state
   const [isQuickAccountModalOpen, setIsQuickAccountModalOpen] = useState(false);
@@ -131,6 +132,7 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
       setRecurringStartMonth(defaultNextMonth);
       setRecurringOption('12');
       setRecurringCustomCount(12);
+      setRecurringDay(parseInt(String(title.dueDate || '').split('-')[2] || '10', 10) || 10);
 
       setSeriesModalState({
         isOpen: false,
@@ -148,6 +150,29 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
     }
     return parseInt(recurringOption, 10) || 12;
   }, [recurringOption, recurringCustomCount]);
+
+  // Prévia mês a mês do que será criado (o que já existe no mês não é criado de novo)
+  const recurrencePreview = useMemo(() => {
+    if (!recurringStartMonth || repeatCount <= 0) return [] as { competence: string; dueDate: string; exists: boolean; closed: boolean }[];
+    const existing = storage.getTitles();
+    const list: { competence: string; dueDate: string; exists: boolean; closed: boolean }[] = [];
+    for (let i = 0; i < repeatCount; i++) {
+      const comp = advanceCompetence(recurringStartMonth, i);
+      const [yy, mm] = comp.split('-').map(Number);
+      const day = Math.min(recurringDay || 10, getDaysInMonth(yy, mm));
+      const exists = !!title && existing.some(et =>
+        (et.counterpartyId || '') === counterpartyId &&
+        et.competence === comp &&
+        et.type === title.type &&
+        et.description === description.trim() &&
+        et.documentState !== 'CANCELADO'
+      );
+      list.push({ competence: comp, dueDate: `${comp}-${String(day).padStart(2, '0')}`, exists, closed: FinancialEngine.isPeriodClosed(comp) });
+    }
+    return list;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recurringStartMonth, repeatCount, recurringDay, counterpartyId, description, title]);
+  const recurrenceNewCount = recurrencePreview.filter(p => !p.exists).length;
 
   const endCompetence = useMemo(() => {
     if (!recurringStartMonth || repeatCount <= 0) return '';
@@ -349,10 +374,8 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
       const existingTitles = storage.getTitles();
       const newRecurringTitles: FinancialTitle[] = [];
 
-      let baseDueDay = 10;
-      if (dueDate && dueDate.includes('-')) {
-        baseDueDay = parseInt(dueDate.split('-')[2], 10) || 10;
-      }
+      // Dia do vencimento escolhido na recorrência (antes era sempre o dia do vencimento deste lançamento)
+      const baseDueDay = recurringDay || (dueDate && dueDate.includes('-') ? parseInt(dueDate.split('-')[2], 10) : 10) || 10;
 
       const cleanTitleNumber = (title.titleNumber || 'TIT').split(' - ')[0];
 
@@ -372,6 +395,7 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
                 et.documentState !== 'CANCELADO'
         );
         if (alreadyExists) continue;
+        if (FinancialEngine.isPeriodClosed(targetComp)) continue; // mês encerrado: não cria (aparece riscado na prévia)
 
         const newId = `title-rec-${Date.now()}-${i}-${Math.random().toString(36).substr(2, 6)}`;
         const newTitleNumber = `${cleanTitleNumber} - ${targetComp}`;
@@ -945,7 +969,7 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
 
               {isRecurringEnabled && (
                 <div className="mt-3 pt-3 border-t border-purple-200/80 dark:border-purple-800/60 space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label className="block text-slate-700 dark:text-slate-300 text-[11px] font-semibold mb-1">
                         A partir de qual mês começar *
@@ -958,6 +982,24 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
                       />
                       <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 block">
                         Sugestão: próximo mês após a competência atual
+                      </span>
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 dark:text-slate-300 text-[11px] font-semibold mb-1">
+                        Dia do vencimento *
+                      </label>
+                      <PremiumSelect
+                        value={recurringDay}
+                        onChange={(e) => setRecurringDay(parseInt(e.target.value, 10) || 10)}
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium cursor-pointer"
+                      >
+                        {Array.from({ length: 31 }, (_, i) => i + 1).map(d => (
+                          <option key={d} value={d}>Todo dia {String(d).padStart(2, '0')}</option>
+                        ))}
+                      </PremiumSelect>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 block">
+                        Mês com menos dias vence no último dia
                       </span>
                     </div>
 
@@ -1007,11 +1049,42 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
                       <span>Resumo da Programação Recorrente</span>
                     </div>
                     <p className="text-purple-950 dark:text-purple-200 leading-relaxed text-[11px]">
-                      Serão gerados <strong>{repeatCount} novos lançamentos recorrentes</strong> mensais de <strong>{formatCompetenceDisplay(recurringStartMonth)}</strong> até <strong>{formatCompetenceDisplay(endCompetence)}</strong> no valor de <strong>{formatBRL(originalAmount)}</strong> cada.
+                      Serão criados <strong>{recurrenceNewCount} {recurrenceNewCount === 1 ? 'lançamento' : 'lançamentos'}</strong> de <strong>{formatCompetenceDisplay(recurringStartMonth)}</strong> até <strong>{formatCompetenceDisplay(endCompetence)}</strong>, de <strong>{formatBRL(originalAmount)}</strong> cada, vencendo todo dia <strong>{String(recurringDay).padStart(2, '0')}</strong>. Confira os meses abaixo antes de salvar.
                     </p>
                     <div className="flex items-center justify-between pt-1 border-t border-purple-200/60 dark:border-purple-800/60 text-[11px] text-purple-800 dark:text-purple-300">
-                      <span>Vencimento programado: <strong>Todo dia {getDueDayLabel(dueDate)}</strong></span>
-                      <span>Total futuro: <strong>{formatBRL(originalAmount * repeatCount)}</strong></span>
+                      <span>Vencimento: <strong>todo dia {String(recurringDay).padStart(2, '0')}</strong></span>
+                      <span>Total: <strong>{formatBRL(originalAmount * recurrenceNewCount)}</strong></span>
+                    </div>
+                  </div>
+
+                  {/* Prévia mês a mês */}
+                  <div className="rounded-lg border border-purple-200 dark:border-purple-800/70 bg-white dark:bg-slate-900/60 overflow-hidden">
+                    <div className="px-3 py-2 text-[11px] font-bold text-purple-900 dark:text-purple-200 border-b border-purple-100 dark:border-purple-900/60 flex items-center justify-between">
+                      <span>Prévia dos meses ({recurrencePreview.length})</span>
+                      {recurrencePreview.some(p => p.exists) && (
+                        <span className="font-medium text-slate-500 dark:text-slate-400">Meses que já existem não são criados de novo</span>
+                      )}
+                    </div>
+                    <div className="max-h-48 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-1.5 p-2">
+                      {recurrencePreview.map((p, i) => (
+                        <div
+                          key={p.competence}
+                          className={`rounded-md border px-2 py-1.5 text-[11px] leading-tight ${
+                            p.exists || p.closed
+                              ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-400 line-through'
+                              : 'border-purple-200 dark:border-purple-800/60 bg-purple-50/60 dark:bg-purple-950/30 text-slate-800 dark:text-slate-200'
+                          }`}
+                          title={p.exists ? 'Já existe um lançamento igual neste mês' : p.closed ? 'Mês encerrado' : ''}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-bold">{i + 1}. {formatCompetenceDisplay(p.competence)}</span>
+                            <span className="font-mono">{formatBRL(originalAmount)}</span>
+                          </div>
+                          <div className="text-slate-500 dark:text-slate-400 no-underline">
+                            {p.exists ? 'já existe' : p.closed ? 'mês encerrado' : `vence ${p.dueDate.split('-').reverse().join('/')}`}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 </div>

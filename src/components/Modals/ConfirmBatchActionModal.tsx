@@ -100,9 +100,9 @@ export const ConfirmBatchActionModal: React.FC<ConfirmBatchActionModalProps> = (
               <div className="flex items-start space-x-2.5">
                 <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                 <div>
-                  <div className="font-bold text-rose-950 dark:text-rose-100 text-sm">Exclusão Definitiva</div>
+                  <div className="font-bold text-rose-950 dark:text-rose-100 text-sm">Vai para a Lixeira</div>
                   <p className="mt-1 leading-relaxed text-rose-800 dark:text-rose-300">
-                    Os registros selecionados serão <strong>removidos permanentemente</strong> do banco de dados. Essa ação não pode ser desfeita.
+                    Os registros selecionados saem da lista e ficam <strong>30 dias na Lixeira</strong>, de onde dá para recuperar com pagamentos e movimentações.
                   </p>
                   {settledCount > 0 && (
                     <div className="mt-2.5 p-2.5 bg-rose-100/70 dark:bg-rose-900/40 border border-rose-300 dark:border-rose-700 rounded-lg text-rose-950 dark:text-rose-200 font-medium">
