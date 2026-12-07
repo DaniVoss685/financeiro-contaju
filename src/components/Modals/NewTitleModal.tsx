@@ -37,6 +37,7 @@ import { useIsSimpleMode } from '../../hooks/useViewMode';
 import { formatCompetenceShort } from '../../utils/dateUtils';
 import { describeCardInvoice, buildCardInstallments } from '../../utils/cardInvoice';
 import type { CreditCardPurchase } from '../../types';
+import { DueMonthMode, dueDateFor } from '../../services/recurrenceService';
 
 interface NewTitleModalProps {
   isOpen: boolean;
@@ -70,6 +71,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
 
   // Modo de Lançamento (Único, Parcelado, Recorrente)
   const [launchMode, setLaunchMode] = useState<LaunchMode>('UNICO');
+  const [recurringDueMonth, setRecurringDueMonth] = useState<DueMonthMode>('MESMO_MES');
 
   // Filtro de Contraparte (no Contas a Pagar permite selecionar clientes!)
   const [counterpartyFilter, setCounterpartyFilter] = useState<CounterpartyFilterType>('TODOS');
@@ -96,9 +98,15 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
   const [expectedCashDate, setExpectedCashDate] = useState(today);
 
   // Versão simples: a competência acompanha o mês do vencimento (sem pedir ao cliente)
+  // Na recorrência que vence no mês seguinte (salário, FGTS, INSS), a competência é o mês anterior ao 1º vencimento
   useEffect(() => {
-    if (simple && dueDate) setCompetence(dueDate.substring(0, 7));
-  }, [simple, dueDate]);
+    if (!dueDate) return;
+    if (launchMode === 'RECORRENTE') {
+      setCompetence(recurringDueMonth === 'MES_SEGUINTE' ? advanceCompetence(dueDate.substring(0, 7), -1) : dueDate.substring(0, 7));
+    } else if (simple) {
+      setCompetence(dueDate.substring(0, 7));
+    }
+  }, [simple, dueDate, launchMode, recurringDueMonth]);
 
   // Valores e Modo Parcelado/Recorrente
   const [originalAmount, setOriginalAmount] = useState<number>(0);
@@ -346,10 +354,9 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
         const compStr = advanceCompetence(competence, i);
         const [targetYear, targetMonth] = compStr.split('-').map(Number);
 
-        // Dia do vencimento seguro respeitando limite de dias do mês
-        const maxDaysInMonth = getDaysInMonth(targetYear, targetMonth);
-        const actualDay = Math.min(recurringDay || 10, maxDaysInMonth);
-        const dueStr = `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(actualDay).padStart(2, '0')}`;
+        // Vencimento no mesmo mês da competência ou no mês seguinte (salário, FGTS, INSS), sem passar do último dia
+        void targetYear; void targetMonth;
+        const dueStr = dueDateFor(compStr, recurringDay || 10, recurringDueMonth);
 
         items.push({
           index: i + 1,
@@ -374,7 +381,8 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
     amountMode, 
     installmentsCount, 
     recurringMonths, 
-    recurringDay
+    recurringDay,
+    recurringDueMonth
   ]);
 
   const selectedCard = cards.find(c => c.id === cardId) || null;
@@ -1217,11 +1225,37 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                     </div>
                   </div>
 
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Quando vence *</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Quando vence">
+                      {([
+                        { id: 'MESMO_MES', title: 'No mesmo mês da competência', hint: 'Ex.: competência 12/2026 vence em 12/2026' },
+                        { id: 'MES_SEGUINTE', title: 'No mês seguinte à competência', hint: 'Salário, FGTS, INSS: 12/2026 vence em 01/2027' }
+                      ] as const).map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={recurringDueMonth === opt.id}
+                          onClick={() => setRecurringDueMonth(opt.id)}
+                          className={`text-left rounded-xl border px-3 py-2 transition-colors cursor-pointer ${
+                            recurringDueMonth === opt.id
+                              ? 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500'
+                              : 'border-slate-300 bg-white hover:border-amber-400'
+                          }`}
+                        >
+                          <span className="block text-xs font-semibold text-slate-900">{opt.title}</span>
+                          <span className="block text-[10px] text-slate-500 mt-0.5">{opt.hint}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="p-2.5 bg-emerald-50/60 border border-emerald-200/80 rounded-xl flex items-center justify-between text-[11px] text-emerald-900">
                     <div className="flex items-center space-x-2">
                       <Repeat className="w-4 h-4 text-emerald-600 flex-shrink-0" />
                       <span>
-                        {recurringMonths === 999 ? <>Repete <strong>todo mês, sem data para acabar</strong>, com vencimento todo dia {recurringDay}. Os meses novos aparecem sozinhos.</> : <>Recorrência programada: <strong>{recurringMonths} lançamentos</strong> {isCustomRecurring ? '(personalizado)' : ''} mensais com vencimento todo dia {recurringDay}.</>}
+                        {recurringMonths === 999 ? <>Repete <strong>todo mês, sem data para acabar</strong>, com vencimento todo dia {recurringDay}{recurringDueMonth === 'MES_SEGUINTE' ? ' do mês seguinte à competência' : ''}. Os meses novos aparecem sozinhos.</> : <>Recorrência programada: <strong>{recurringMonths} lançamentos</strong> {isCustomRecurring ? '(personalizado)' : ''} mensais com vencimento todo dia {recurringDay}{recurringDueMonth === 'MES_SEGUINTE' ? ' do mês seguinte à competência' : ''}.</>}
                       </span>
                     </div>
                     <span className="font-bold text-[var(--text-primary)]">
@@ -1276,7 +1310,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                 {/* Vencimento (1ª Parcela ou Único) - A Previsão de Caixa fica oculta e leva em conta esta data */}
                 <div>
                   <label className="block text-slate-700 text-[11px] mb-1 font-semibold">
-                    {cardActive ? 'Data da compra *' : (launchMode === 'PARCELADO' ? '1º Vencimento *' : 'Vencimento *')}
+                    {cardActive ? 'Data da compra *' : (launchMode === 'PARCELADO' || launchMode === 'RECORRENTE' ? '1º Vencimento *' : 'Vencimento *')}
                   </label>
                   <DateField
                     value={dueDate}
@@ -1290,6 +1324,12 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                     className="w-full rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-semibold text-slate-900 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
                     required
                   />
+                  {launchMode === 'RECORRENTE' && competence && (
+                    <span className="block text-[10px] text-slate-500 mt-1">
+                      Competência do 1º mês: <strong>{competence.split('-').reverse().join('/')}</strong>
+                      {recurringDueMonth === 'MES_SEGUINTE' ? ' (vence no mês seguinte)' : ''}
+                    </span>
+                  )}
                 </div>
 
               </div>

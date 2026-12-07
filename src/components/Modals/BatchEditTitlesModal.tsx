@@ -1,5 +1,9 @@
-import React, { useState } from 'react';
-import { X, Layers, Calendar, CheckCircle2, AlertCircle } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { X, Layers, Calendar, CheckCircle2, AlertCircle, Repeat } from 'lucide-react';
+import { advanceCompetence } from '../../utils/dateUtils';
+import { formatBRL } from '../../services/financialEngine';
+import { DueMonthMode, inferDueMonthMode, buildRecurrencePlan, buildRecurringTitles } from '../../services/recurrenceService';
+import { PremiumSelect } from '../Common/PremiumSelect';
 import { FinancialTitle } from '../../types';
 import { storage } from '../../services/storageService';
 import { getFilteredChartAccounts, formatChartAccountSelectOptions } from '../../services/financialEngine';
@@ -35,7 +39,41 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
   const [enableBank, setEnableBank] = useState(false);
   const [expectedBankAccountId, setExpectedBankAccountId] = useState('');
 
+  // Tornar recorrente (repetir nos próximos meses)
+  const [enableRecurring, setEnableRecurring] = useState(false);
+  const [recurringCount, setRecurringCount] = useState<number>(12);
+  const [recurringDayMode, setRecurringDayMode] = useState<number>(0); // 0 = o mesmo dia de cada lançamento
+  const [recurringDueMonth, setRecurringDueMonth] = useState<'AUTO' | DueMonthMode>('AUTO');
+  const [doneInfo, setDoneInfo] = useState<{ updated: number; created: number; recurringTitles: number } | null>(null);
+
   const [errorMessage, setErrorMessage] = useState('');
+
+  const fmtComp = (c: string) => (c ? c.split('-').reverse().join('/') : '');
+  const fmtDate = (d: string) => (d ? d.split('-').reverse().join('/') : '');
+
+  // Prévia: para cada lançamento selecionado, os meses que serão criados depois dele
+  const recurringPreview = useMemo(() => {
+    if (!isOpen || !enableRecurring) return [];
+    const titles = storage.getTitles();
+    const chosen = titles.filter(t => selectedTitleIds.includes(t.id) && t.documentState !== 'CANCELADO')
+      .sort((a, b) => (a.competence || '').localeCompare(b.competence || ''));
+    return chosen.map(t => {
+      const dueMonth: DueMonthMode = recurringDueMonth === 'AUTO' ? inferDueMonthMode(t) : recurringDueMonth;
+      const dueDay = recurringDayMode || parseInt((t.dueDate || '').split('-')[2] || '10', 10) || 10;
+      const plan = buildRecurrencePlan({
+        ref: { type: t.type, counterpartyId: t.counterpartyId, description: t.description || '' },
+        startCompetence: advanceCompetence(t.competence, 1),
+        count: recurringCount,
+        dueDay,
+        dueMonth,
+        existing: titles
+      });
+      const toCreate = plan.filter(p => !p.exists && !p.closed);
+      return { title: t, dueMonth, dueDay, plan, toCreate };
+    });
+  }, [isOpen, enableRecurring, selectedTitleIds, recurringCount, recurringDayMode, recurringDueMonth]);
+  const recurringNewTotal = recurringPreview.reduce((s, p) => s + p.toCreate.length, 0);
+  const recurringNewValue = recurringPreview.reduce((s, p) => s + p.toCreate.length * (p.title.originalAmount || 0), 0);
 
   if (!isOpen || selectedTitleIds.length === 0) return null;
 
@@ -58,7 +96,7 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
     e.preventDefault();
     setErrorMessage('');
 
-    if (!enableCompetence && !enableDueDate && !enableAccount && !enableBank) {
+    if (!enableCompetence && !enableDueDate && !enableAccount && !enableBank && !enableRecurring) {
       setErrorMessage('Selecione ao menos um campo para alterar em massa.');
       return;
     }
@@ -84,6 +122,7 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
 
     const updated = titles.map(t => {
       if (!setIds.has(t.id)) return t;
+      if (!enableCompetence && !enableDueDate && !enableAccount && !enableBank) return t;
 
       const updates: Partial<FinancialTitle> = {};
 
@@ -124,7 +163,39 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
       };
     });
 
-    storage.saveTitles(updated);
+    if (enableCompetence || enableDueDate || enableAccount || enableBank) {
+      storage.saveTitles(updated);
+    } else {
+      updatedCount = 0;
+    }
+
+    // Tornar recorrente: para cada selecionado, cria os próximos meses (sem repetir o que já existe)
+    let createdCount = 0;
+    let recurringTitlesCount = 0;
+    if (enableRecurring) {
+      let all = storage.getTitles();
+      const chosen = all.filter(t => setIds.has(t.id) && t.documentState !== 'CANCELADO')
+        .sort((a, b) => (a.competence || '').localeCompare(b.competence || ''));
+      const created: FinancialTitle[] = [];
+      const baseUpdates = new Map<string, FinancialTitle>();
+      for (const t of chosen) {
+        const dueMonth: DueMonthMode = recurringDueMonth === 'AUTO' ? inferDueMonthMode(t) : recurringDueMonth;
+        const dueDay = recurringDayMode || parseInt((t.dueDate || '').split('-')[2] || '10', 10) || 10;
+        const { newTitles, updatedBase } = buildRecurringTitles(t, {
+          startCompetence: advanceCompetence(t.competence, 1),
+          count: recurringCount,
+          dueDay,
+          dueMonth,
+          existing: [...all, ...created]
+        });
+        created.push(...newTitles);
+        baseUpdates.set(t.id, updatedBase);
+        if (newTitles.length > 0) recurringTitlesCount++;
+      }
+      all = all.map(t => baseUpdates.get(t.id) || t);
+      storage.saveTitles([...created, ...all]);
+      createdCount = created.length;
+    }
 
     const currentUser = storage.getCurrentUser();
     storage.addAuditLog({
@@ -133,16 +204,45 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
       action: 'ALTERACAO_EM_MASSA_TITULOS',
       module: type === 'RECEBER' ? 'Contas a Receber' : 'Contas a Pagar',
       recordId: `batch-${selectedTitleIds.length}`,
-      details: `Alteração em lote aplicada a ${updatedCount} lançamentos.`
+      details: `Alteração em lote aplicada a ${updatedCount} lançamentos.${enableRecurring ? ` Recorrência: ${createdCount} lançamento(s) criados a partir de ${recurringTitlesCount} selecionado(s), ${recurringCount} meses.` : ''}`
     });
 
-    onSaved();
-    onClose();
+    setDoneInfo({ updated: updatedCount, created: createdCount, recurringTitles: recurringTitlesCount });
   };
+
+  if (doneInfo) {
+    return (
+      <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="bg-[var(--surface-card)] rounded-3xl shadow-2xl max-w-md w-full p-7 text-center border border-[var(--border-subtle)]">
+          <div className="mx-auto w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-600 mb-4">
+            <CheckCircle2 className="w-7 h-7" />
+          </div>
+          <h3 className="text-base font-bold text-[var(--text-primary)] mb-2">Alteração em massa concluída</h3>
+          <div className="text-sm text-[var(--text-secondary)] space-y-1 mb-6">
+            {doneInfo.updated > 0 && <p>{doneInfo.updated} lançamento(s) alterado(s).</p>}
+            {enableRecurring && (
+              <p>
+                {doneInfo.created > 0
+                  ? <><strong className="text-[var(--text-primary)]">{doneInfo.created} lançamento(s)</strong> criado(s) para os próximos meses, a partir de {doneInfo.recurringTitles} selecionado(s).</>
+                  : 'Nenhum mês novo foi criado: os próximos meses já existiam.'}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => { setDoneInfo(null); setEnableRecurring(false); onSaved(); onClose(); }}
+            className="w-full h-11 rounded-xl btn-gold text-sm font-bold cursor-pointer"
+          >
+            Entendi
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95">
+      <div className="bg-white rounded-xl shadow-2xl max-w-2xl w-full overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 max-h-[92vh] flex flex-col">
         
         {/* Header */}
         <div className="px-6 py-4 flex items-center justify-between border-b border-amber-500/30 bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 text-white">
@@ -169,7 +269,7 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
           </div>
         )}
 
-        <form onSubmit={handleApply} className="p-6 space-y-4 text-xs">
+        <form onSubmit={handleApply} className="p-4 sm:p-6 space-y-4 text-xs overflow-y-auto flex-1">
           
           {/* Opção: Competência */}
           <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-2">
@@ -320,21 +420,131 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
             )}
           </div>
 
+          {/* Opção: Tornar recorrente */}
+          <div className={`p-3 rounded-lg border space-y-2 ${enableRecurring ? 'border-purple-300 bg-purple-50/70' : 'border-slate-200 bg-slate-50'}`}>
+            <label className="flex items-center space-x-2 cursor-pointer font-medium text-slate-800">
+              <input
+                type="checkbox"
+                checked={enableRecurring}
+                onChange={(e) => setEnableRecurring(e.target.checked)}
+                className="rounded text-amber-500 focus:ring-amber-500"
+              />
+              <Repeat className="w-3.5 h-3.5 text-purple-600" />
+              <span>Tornar recorrente (repetir nos próximos meses)</span>
+            </label>
+            {enableRecurring && (
+              <div className="pt-2 pl-6 space-y-3">
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Cada lançamento selecionado se repete a partir do mês seguinte à competência dele, com o mesmo valor, descrição, fornecedor e categoria.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">Repetir por *</label>
+                    <PremiumSelect
+                      value={recurringCount}
+                      onChange={(e) => setRecurringCount(parseInt(e.target.value, 10) || 12)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-medium cursor-pointer"
+                    >
+                      {[2, 3, 6, 9, 11, 12, 18, 24, 36].map(n => (
+                        <option key={n} value={n}>{n} meses{n === 12 ? ' (1 ano)' : ''}</option>
+                      ))}
+                    </PremiumSelect>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">Dia do vencimento *</label>
+                    <PremiumSelect
+                      value={recurringDayMode}
+                      onChange={(e) => setRecurringDayMode(parseInt(e.target.value, 10) || 0)}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-medium cursor-pointer"
+                    >
+                      <option value={0}>O mesmo dia de cada lançamento</option>
+                      {Array.from({ length: 31 }, (_, i) => i + 1).map(d => (
+                        <option key={d} value={d}>Todo dia {String(d).padStart(2, '0')}</option>
+                      ))}
+                    </PremiumSelect>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Quando vence *</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Quando vence">
+                    {([
+                      { id: 'AUTO', title: 'Como está em cada um', hint: 'Segue o vencimento atual de cada lançamento' },
+                      { id: 'MESMO_MES', title: 'No mesmo mês', hint: 'Competência 12/2026 vence em 12/2026' },
+                      { id: 'MES_SEGUINTE', title: 'No mês seguinte', hint: 'Salário, FGTS, INSS: 12/2026 vence em 01/2027' }
+                    ] as const).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={recurringDueMonth === opt.id}
+                        onClick={() => setRecurringDueMonth(opt.id)}
+                        className={`text-left rounded-lg border px-2.5 py-2 transition-colors cursor-pointer ${
+                          recurringDueMonth === opt.id
+                            ? 'border-purple-500 bg-purple-100/80 ring-1 ring-purple-500'
+                            : 'border-slate-300 bg-white hover:border-purple-400'
+                        }`}
+                      >
+                        <span className="block text-xs font-semibold text-slate-900">{opt.title}</span>
+                        <span className="block text-[10px] text-slate-500 mt-0.5 leading-snug">{opt.hint}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Prévia */}
+                <div className="rounded-lg border border-purple-200 bg-white overflow-hidden">
+                  <div className="px-3 py-2 border-b border-purple-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px]">
+                    <span className="font-bold text-purple-900">Prévia</span>
+                    <span className="text-slate-600">
+                      <strong className="text-slate-900">{recurringNewTotal}</strong> lançamento(s) novos · <strong className="text-slate-900">{formatBRL(recurringNewValue)}</strong>
+                    </span>
+                  </div>
+                  <ul className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+                    {recurringPreview.map(p => {
+                      const first = p.toCreate[0];
+                      const last = p.toCreate[p.toCreate.length - 1];
+                      const skipped = p.plan.length - p.toCreate.length;
+                      return (
+                        <li key={p.title.id} className="px-3 py-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-900 leading-snug">{p.title.description}</span>
+                            <span className="text-xs font-mono text-slate-700 shrink-0">{formatBRL(p.title.originalAmount)}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {p.toCreate.length === 0
+                              ? 'Nada novo: os próximos meses já existem.'
+                              : <>
+                                  {p.toCreate.length} mês(es): competência {fmtComp(first.competence)} a {fmtComp(last.competence)} · 1º vencimento {fmtDate(first.dueDate)}
+                                  {p.dueMonth === 'MES_SEGUINTE' ? ' (mês seguinte)' : ''}
+                                  {skipped > 0 ? ` · ${skipped} já existe(m)` : ''}
+                                </>}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Footer */}
-          <div className="flex items-center justify-end space-x-3 pt-4 border-t border-slate-200">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 sm:gap-3 pt-4 border-t border-slate-200">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
+              className="px-4 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
             >
               Cancelar
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg shadow-sm transition-colors flex items-center cursor-pointer"
+              className="px-5 py-2.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg shadow-sm transition-colors flex items-center justify-center cursor-pointer"
             >
               <CheckCircle2 className="w-3.5 h-3.5 mr-1.5" />
-              Aplicar em {selectedTitleIds.length} Títulos
+              {enableRecurring && !enableCompetence && !enableDueDate && !enableAccount && !enableBank
+                ? `Criar ${recurringNewTotal} lançamento(s)`
+                : `Aplicar em ${selectedTitleIds.length} lançamento(s)`}
             </button>
           </div>
 
