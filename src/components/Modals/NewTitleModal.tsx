@@ -21,7 +21,8 @@ import {
   CheckSquare,
   Sliders,
   Edit2,
-  Plus
+  Plus,
+  Copy
 } from 'lucide-react';
 import { TitleType, FinancialTitle, Counterparty, ChartAccount } from '../../types';
 import { storage } from '../../services/storageService';
@@ -38,6 +39,8 @@ import { formatCompetenceShort } from '../../utils/dateUtils';
 import { describeCardInvoice, buildCardInstallments } from '../../utils/cardInvoice';
 import type { CreditCardPurchase } from '../../types';
 import { DueMonthMode, dueDateFor } from '../../services/recurrenceService';
+import { takeNewTitleTemplate } from '../../services/newTitleTemplate';
+import { cleanTitleDescription } from '../../utils/titleText';
 
 interface NewTitleModalProps {
   isOpen: boolean;
@@ -144,6 +147,9 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
   const [openCompleteModal, setOpenCompleteModal] = useState(false);
   const [openCompleteAfterSave, setOpenCompleteAfterSave] = useState(true);
 
+  // "Novo a partir deste": descrição do modelo usado (mostra um aviso no topo)
+  const [templateFrom, setTemplateFrom] = useState<string | null>(null);
+
   // Deixa o formulário em branco para um novo lançamento
   const resetForm = (activeType: TitleType) => {
     setType(activeType);
@@ -182,7 +188,29 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
 
   // Sincronizar com defaultType toda vez que o modal abrir ou a prop defaultType mudar
   useEffect(() => {
-    if (isOpen) resetForm((defaultType || 'PAGAR') as TitleType);
+    if (!isOpen) return;
+    const tpl = takeNewTitleTemplate();
+    resetForm(((tpl?.type) || defaultType || 'PAGAR') as TitleType);
+    setTemplateFrom(null);
+    if (tpl) {
+      // Copia tudo do modelo; a pessoa muda só o que precisar (valor, vencimento...)
+      const desc = cleanTitleDescription(tpl.description || '').replace(/\s*\[Recorrente [^\]]*\]\s*$/, '').trim();
+      setCounterpartyId(tpl.counterpartyId || '');
+      setDescription(desc);
+      setAccountId(tpl.accountId || '');
+      setOriginalAmount(Number(tpl.originalAmount) || 0);
+      if (tpl.dueDate) {
+        setDueDate(tpl.dueDate);
+        setExpectedCashDate(tpl.dueDate);
+        const d = parseInt(tpl.dueDate.split('-')[2], 10);
+        if (!isNaN(d)) setRecurringDay(d);
+      }
+      if (tpl.competence) setCompetence(tpl.competence);
+      setNotes(tpl.notes && !/\[Recorr|Gerado via|Parcela gerada/i.test(tpl.notes) ? tpl.notes : '');
+      if (tpl.expectedBankAccountId) setSettlementBankAccountId(tpl.expectedBankAccountId);
+      setTemplateFrom(desc || tpl.titleNumber || 'lançamento');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, defaultType]);
 
   // Atualizar prefixo quando o tipo mudar
@@ -674,6 +702,15 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
               <X className="w-5 h-5" />
             </button>
           </div>
+
+          {templateFrom && (
+            <div className="shrink-0 mx-4 sm:mx-6 mt-3 p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 flex items-start gap-2 text-xs text-[var(--text-primary)]">
+              <Copy className="w-4 h-4 text-amber-600 shrink-0 mt-px" />
+              <span>
+                Novo a partir de <strong>{templateFrom}</strong>. Já vem tudo preenchido: altere só o que mudar (valor, vencimento...) e salve.
+              </span>
+            </div>
+          )}
 
           {/* Mensagem de Erro */}
           {errorMessage && (

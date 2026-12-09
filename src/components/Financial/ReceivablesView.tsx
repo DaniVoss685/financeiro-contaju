@@ -83,6 +83,7 @@ import { RecurringSeriesService } from '../../services/recurringSeriesService';
 import { stopForeverSeries } from '../../services/renewalService';
 import { SeriesDeleteModal, SeriesDeleteState, detectSeriesDelete } from '../Modals/SeriesDeleteModal';
 import { TrashModal } from '../Modals/TrashModal';
+import { setNewTitleTemplate } from '../../services/newTitleTemplate';
 import { useIsSimpleMode } from '../../hooks/useViewMode';
 import { FilterChipSelect, FilterChipAmount } from '../Common/FilterChip';
 import { usePersistentState } from '../../hooks/usePersistentState';
@@ -710,6 +711,14 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
       mode: 'CANCEL',
       titles: targetTitles.length > 0 ? targetTitles : titles.filter(t => selectedIds.includes(t.id))
     });
+  };
+
+  // "Novo a partir deste": abre um lançamento novo já preenchido com os dados deste
+  const handleNewFromThis = (t: FinancialTitle, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setSelectedTitleForEdit(null);
+    setNewTitleTemplate(t);
+    onOpenNewTitleModal('RECEBER');
   };
 
   const handleStartEditTitle = (t: FinancialTitle) => {
@@ -1936,6 +1945,16 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
 
                       <button
                         type="button"
+                        onClick={(e) => handleNewFromThis(t, e)}
+                        className="min-h-[42px] basis-full w-full py-2.5 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-2 bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer transition-colors"
+                        title="Abre um lançamento novo já preenchido com os dados deste"
+                      >
+                        <Copy className="w-4 h-4" />
+                        <span>Novo a partir deste</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={(e) => handleDuplicateOne(t, e)}
                         className="min-h-[40px] min-w-[40px] py-2 px-3 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
                         title="Duplicar lançamento"
@@ -2432,9 +2451,9 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
                         </button>
 
                         <button
-                          onClick={(e) => handleDuplicateOne(t, e)}
-                          className="adv-only p-1 text-slate-600 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
-                          title="Duplicar este lançamento"
+                          onClick={(e) => handleNewFromThis(t, e)}
+                          className="p-1 text-slate-600 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                          title="Novo a partir deste (abre um lançamento novo já preenchido)"
                         >
                           <Copy className="w-4 h-4" />
                         </button>
@@ -2570,6 +2589,7 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
         isOpen={!!selectedTitleForEdit}
         title={selectedTitleForEdit}
         onClose={() => setSelectedTitleForEdit(null)}
+        onNewFromThis={(t) => handleNewFromThis(t)}
         onSaved={() => {
           setSelectedTitleForEdit(null);
           setRefreshKey(k => k + 1);

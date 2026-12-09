@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { MoneyField } from '../Common/MoneyField';
-import { X, Edit3, AlertCircle, CheckCircle2, FolderPlus, Wallet, Edit2, Plus, Repeat, CalendarClock, Layers, Tag } from 'lucide-react';
+import { X, Edit3, AlertCircle, CheckCircle2, FolderPlus, Wallet, Edit2, Plus, Repeat, CalendarClock, Layers, Tag, Copy } from 'lucide-react';
 import { FinancialTitle, Counterparty, ChartAccount, Contract, ContractAdjustment } from '../../types';
 import { storage } from '../../services/storageService';
 import { FinancialEngine, formatBRL, getFilteredChartAccounts, formatChartAccountSelectOptions } from '../../services/financialEngine';
@@ -23,13 +23,16 @@ interface EditTitleModalProps {
   title: FinancialTitle | null;
   onClose: () => void;
   onSaved: () => void;
+  /** "Novo a partir deste": abre um lançamento novo já preenchido com este */
+  onNewFromThis?: (t: FinancialTitle) => void;
 }
 
 export const EditTitleModal: React.FC<EditTitleModalProps> = ({
   isOpen,
   title,
   onClose,
-  onSaved
+  onSaved,
+  onNewFromThis
 }) => {
   const simple = useIsSimpleMode();
   const today = new Date().toISOString().split('T')[0];
@@ -1236,7 +1239,18 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
             </div>
 
             {/* Footer Fixo */}
-            <div className="shrink-0 sticky bottom-0 bg-white/95 dark:bg-[#131316]/95 backdrop-blur border-t border-slate-200 dark:border-[#26262b] p-3 sm:p-4 z-10 flex items-center justify-end gap-3 shadow-lg">
+            <div className="shrink-0 sticky bottom-0 bg-white/95 dark:bg-[#131316]/95 backdrop-blur border-t border-slate-200 dark:border-[#26262b] p-3 sm:p-4 z-10 flex flex-wrap items-center justify-end gap-2 sm:gap-3 shadow-lg">
+              {onNewFromThis && (
+                <button
+                  type="button"
+                  onClick={() => onNewFromThis(title)}
+                  className="mr-auto min-h-[42px] px-3 sm:px-4 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                  title="Abre um lançamento novo já preenchido com os dados deste"
+                >
+                  <Copy className="w-4 h-4" />
+                  <span>Novo a partir deste</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onClose}
