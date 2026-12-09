@@ -16,7 +16,8 @@ import { PremiumSelect } from '../Common/PremiumSelect';
 import { DateField, MonthField } from '../Common/DateField';
 import { useIsSimpleMode } from '../../hooks/useViewMode';
 import { cleanTitleDescription } from '../../utils/titleText';
-import { DueMonthMode, inferDueMonthMode, buildRecurrencePlan, buildRecurringTitles, RecurrenceFrequency, FREQUENCY_OPTIONS, DEFAULT_COUNT, COUNT_PRESETS, isDayBased, nextAfter } from '../../services/recurrenceService';
+import { DueMonthMode, inferDueMonthMode, buildRecurrencePlan, buildRecurringTitles, RecurrenceFrequency, FREQUENCY_OPTIONS, DEFAULT_COUNT, COUNT_PRESETS, isDayBased, nextAfter, RecurrenceEnd, endDateFor, dueDateFor } from '../../services/recurrenceService';
+import { RecurrenceEndPicker } from '../Common/RecurrenceEndPicker';
 
 interface EditTitleModalProps {
   isOpen: boolean;
@@ -58,6 +59,8 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
   const [recurringOption, setRecurringOption] = useState<string>('12');
   const [recurringFrequency, setRecurringFrequency] = useState<RecurrenceFrequency>('MENSAL');
   const [recurringFirstDue, setRecurringFirstDue] = useState('');
+  const [recurringEnd, setRecurringEnd] = useState<RecurrenceEnd>('SEMPRE');
+  const [recurringUntil, setRecurringUntil] = useState('');
   const [recurringCustomCount, setRecurringCustomCount] = useState<number>(12);
   const [recurringDay, setRecurringDay] = useState<number>(10);
   const [recurringDueMonth, setRecurringDueMonth] = useState<DueMonthMode>('MESMO_MES');
@@ -142,6 +145,8 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
       setRecurringDay(parseInt(String(title.dueDate || '').split('-')[2] || '10', 10) || 10);
       setRecurringDueMonth(inferDueMonthMode(title));
       setRecurringFrequency('MENSAL');
+      setRecurringEnd('SEMPRE');
+      setRecurringUntil('');
       setRecurringFirstDue(title.dueDate ? nextAfter(title.dueDate, 'SEMANAL') : '');
 
       setSeriesModalState({
@@ -171,10 +176,25 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
       dueDay: recurringDay,
       dueMonth: recurringDueMonth,
       frequency: recurringFrequency,
-      firstDueDate: recurringFirstDue || undefined
+      firstDueDate: recurringFirstDue || undefined,
+      untilDate: endDateFor(recurringEnd, recurringUntil)
     });
-  }, [recurringStartMonth, repeatCount, recurringDay, recurringDueMonth, recurringFrequency, recurringFirstDue, counterpartyId, description, title]);
+  }, [recurringStartMonth, repeatCount, recurringDay, recurringDueMonth, recurringFrequency, recurringFirstDue, recurringEnd, recurringUntil, counterpartyId, description, title]);
   const dayBasedRecurrence = isDayBased(recurringFrequency);
+  // A repetição começa depois DESTE lançamento: sai da data de vencimento e da competência dele (uma data só)
+  const STEP_M: Record<RecurrenceFrequency, number> = { SEMANAL: 0, QUINZENAL: 0, MENSAL: 1, TRIMESTRAL: 3, SEMESTRAL: 6, ANUAL: 12 };
+  useEffect(() => {
+    if (!dueDate) return;
+    const comp = competence || dueDate.substring(0, 7);
+    setRecurringStartMonth(advanceCompetence(comp, STEP_M[recurringFrequency] || 1));
+    setRecurringDay(parseInt(dueDate.split('-')[2], 10) || 10);
+    setRecurringFirstDue(isDayBased(recurringFrequency) ? nextAfter(dueDate, recurringFrequency) : '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dueDate, competence, recurringFrequency]);
+  const recurringUntilDate = endDateFor(recurringEnd, recurringUntil);
+  const firstRepeatDue = dayBasedRecurrence
+    ? recurringFirstDue
+    : (recurringStartMonth ? dueDateFor(recurringStartMonth, recurringDay, recurringDueMonth) : '');
   const freqInfo = FREQUENCY_OPTIONS.find(o => o.id === recurringFrequency)!;
   const changeFrequency = (fq: RecurrenceFrequency) => {
     setRecurringFrequency(fq);
@@ -388,6 +408,8 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
         dueMonth: recurringDueMonth,
         frequency: recurringFrequency,
         firstDueDate: recurringFirstDue || undefined,
+        untilDate: recurringUntilDate,
+        forever: recurringEnd === 'SEMPRE',
         amount: Number(amountToSave),
         description: description.trim(),
         counterpartyId: counterpartyId || '',
@@ -501,6 +523,10 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
 
     // Validações da ativação de recorrência
     if (isRecurringEnabled) {
+      if (recurringEnd === 'ATE' && (!recurringUntil || recurringUntil < (firstRepeatDue || ''))) {
+        setErrorMessage('Informe até quando repete (a data tem que ser depois da 1ª repetição).');
+        return;
+      }
       if (!recurringStartMonth) {
         setErrorMessage('Informe o mês a partir do qual a recorrência começará.');
         return;
@@ -959,41 +985,19 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
                     </div>
                   </div>
 
-                  {dayBasedRecurrence && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-slate-700 dark:text-slate-300 text-[11px] font-semibold mb-1">
-                          1º vencimento da repetição *
-                        </label>
-                        <DateField
-                          value={recurringFirstDue}
-                          onChange={(e) => setRecurringFirstDue(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium"
-                          required={isRecurringEnabled && dayBasedRecurrence}
-                        />
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 block">
-                          Depois vence a cada {recurringFrequency === 'SEMANAL' ? '7' : '14'} dias
-                        </span>
-                      </div>
-                      <div>
-                        <label className="block text-slate-700 dark:text-slate-300 text-[11px] font-semibold mb-1">
-                          Quantas vezes *
-                        </label>
-                        <PremiumSelect
-                          value={recurringOption}
-                          onChange={(e) => setRecurringOption(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium cursor-pointer"
-                        >
-                          {COUNT_PRESETS[recurringFrequency].map(n => (
-                            <option key={n} value={String(n)}>{n} {n === 1 ? freqInfo.unit : freqInfo.units}</option>
-                          ))}
-                          <option value="CUSTOM">Outra quantidade...</option>
-                        </PremiumSelect>
-                      </div>
-                    </div>
-                  )}
+                  <div className="p-2.5 rounded-lg border border-purple-200 dark:border-purple-800/60 bg-white dark:bg-slate-900/60 text-[11px] text-slate-700 dark:text-slate-300">
+                    Começa depois deste lançamento: a 1ª repetição vence em <strong className="text-slate-900 dark:text-slate-100">{firstRepeatDue ? firstRepeatDue.split('-').reverse().join('/') : '—'}</strong>
+                    {dayBasedRecurrence ? <> e depois a cada {recurringFrequency === 'SEMANAL' ? 7 : 14} dias.</> : <> (todo dia {String(recurringDay).padStart(2, '0')}). Para mudar, altere a Data de Vencimento acima.</>}
+                  </div>
 
-                  <div className={dayBasedRecurrence ? 'hidden' : 'grid grid-cols-1 sm:grid-cols-3 gap-3'}>
+                  <RecurrenceEndPicker
+                    accent="purple"
+                    end={recurringEnd}
+                    untilDate={recurringUntil}
+                    onChange={(e, d) => { setRecurringEnd(e); setRecurringUntil(d); }}
+                  />
+
+                  <div className="hidden">
                     <div>
                       <label className="block text-slate-700 dark:text-slate-300 text-[11px] font-semibold mb-1">
                         A partir de qual mês começar *
@@ -1073,7 +1077,7 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
                     </div>
                   </div>
 
-                  {recurringOption === 'CUSTOM' && (
+                  {false && recurringOption === 'CUSTOM' && (
                     <div className="p-2.5 bg-white dark:bg-slate-800/80 rounded-lg border border-purple-200 dark:border-purple-800/60">
                       <label className="block text-slate-700 dark:text-slate-300 text-[11px] font-semibold mb-1">
                         Quantas vezes ({freqInfo.units}):
@@ -1098,7 +1102,7 @@ export const EditTitleModal: React.FC<EditTitleModalProps> = ({
                       <span>Resumo da Programação Recorrente</span>
                     </div>
                     <p className="text-purple-950 dark:text-purple-200 leading-relaxed text-[11px]">
-                      Serão criados <strong>{recurrenceNewCount} {recurrenceNewCount === 1 ? 'lançamento' : 'lançamentos'}</strong> ({freqInfo.label.split(' (')[0].toLowerCase()}){recurrencePreview.length > 0 && <> com vencimentos de <strong>{recurrencePreview[0].dueDate.split('-').reverse().join('/')}</strong> até <strong>{recurrencePreview[recurrencePreview.length - 1].dueDate.split('-').reverse().join('/')}</strong></>}, de <strong>{formatBRL(originalAmount)}</strong> cada. Confira abaixo antes de salvar.
+                      Serão criados <strong>{recurrenceNewCount} {recurrenceNewCount === 1 ? 'lançamento' : 'lançamentos'}</strong> ({freqInfo.label.split(' (')[0].toLowerCase()}){recurrencePreview.length > 0 && <> com vencimentos de <strong>{recurrencePreview[0].dueDate.split('-').reverse().join('/')}</strong> até <strong>{recurrencePreview[recurrencePreview.length - 1].dueDate.split('-').reverse().join('/')}</strong></>}, de <strong>{formatBRL(originalAmount)}</strong> cada.{recurringEnd === 'SEMPRE' ? <> Como é <strong>sempre</strong>, o sistema cria mais sozinho quando faltar menos de 1 ano.</> : null} Confira abaixo antes de salvar.
                     </p>
                     <div className="flex items-center justify-between pt-1 border-t border-purple-200/60 dark:border-purple-800/60 text-[11px] text-purple-800 dark:text-purple-300">
                       <span>{dayBasedRecurrence ? <>A cada <strong>{recurringFrequency === 'SEMANAL' ? '7' : '14'} dias</strong></> : <>Vencimento: <strong>todo dia {String(recurringDay).padStart(2, '0')}{recurringDueMonth === 'MES_SEGUINTE' ? ' do mês seguinte' : ''}</strong></>}</span>

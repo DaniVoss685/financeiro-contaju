@@ -2,6 +2,8 @@ import { FinancialTitle } from '../types';
 import { storage } from './storageService';
 import { FinancialEngine } from './financialEngine';
 import { getDaysInMonth, advanceCompetence } from '../utils/dateUtils';
+import { RecurringSeriesService } from './recurringSeriesService';
+import { addMonthsISO, buildRecurringTitles, FOREVER_HORIZON_MONTHS, FOREVER_RENEW_WHEN_MONTHS, inferDueMonthMode, isDayBased, nextAfter, parseForever } from './recurrenceService';
 
 /** Marca gravada nas observações das contas que se repetem "sempre" (sem data para acabar). */
 export const FOREVER_MARK = 'RECORRENTE SEMPRE';
@@ -30,68 +32,73 @@ export function stopForeverSeries(titleIds: string[]) {
   if (changed) storage.saveTitles(next);
 }
 
-/** Mantém sempre 12 a 24 meses à frente nas contas que se repetem "sempre". */
-export function renewForeverRecurrences(): number {
-  // DESLIGADO (25/11/2026, pedido do Guilherme): nenhuma rotina gera lançamento sozinha.
-  // Ela rodava ao abrir o sistema, às vezes antes de os dados da nuvem chegarem, e recriava todas as
-  // faturas (Contaju foi de 1.417 para 2.779 lançamentos em 24/11). Recorrência é criada só quando o
-  // usuário cadastra ou edita o contrato/lançamento.
-  return 0;
-  // eslint-disable-next-line no-unreachable
+/**
+ * Séries "sempre" (até a pessoa parar): mantém lançamentos prontos para 2 anos à frente.
+ * Quando faltar menos de 1 ano, cria mais até completar 2 anos. Nunca deixa a série acabar.
+ *
+ * Segurança (foi o que causou a duplicação de 24/11/2026):
+ *  - só roda depois de os dados da nuvem chegarem nesta abertura (senão a cópia do aparelho pode estar velha);
+ *  - cada repetição tem número FIXO (série + data): se dois aparelhos criarem a mesma, gravam o mesmo registro;
+ *  - não recria o que a pessoa excluiu, nem cria em mês encerrado;
+ *  - "excluir este e os próximos" tira a marca "sempre" e a série para de crescer.
+ */
+export function renewForeverRecurrences(attempt = 0): number {
+  if (!storage.isHydratedFromCloud() || storage.isCloudPullInProgress()) {
+    // Ainda carregando da nuvem: tenta de novo daqui a pouco (até ~5 minutos)
+    if (attempt < 30 && typeof setTimeout === 'function') setTimeout(() => { try { renewForeverRecurrences(attempt + 1); } catch { /* tenta amanhã */ } }, 10000);
+    return 0;
+  }
 
   const titles = storage.getTitles();
+  const deleted = new Set<string>(((storage as any).get('contaju_deleted_title_ids', []) as string[]) || []);
   const groups = new Map<string, FinancialTitle[]>();
   titles.forEach(t => {
-    if (!t.notes || !t.notes.includes(FOREVER_MARK)) return;
-    const key = `${t.type}|${t.counterpartyId || ''}|${(t.titleNumber || '').replace(SERIES_SUFFIX, '')}`;
+    if (t.documentState === 'CANCELADO' || !parseForever(t.notes)) return;
+    const base = RecurringSeriesService.extractBaseTitleNumber(t.titleNumber || '');
+    const key = `${t.type}|${t.counterpartyId || ''}|${base}`;
     const list = groups.get(key) || [];
     list.push(t);
     groups.set(key, list);
   });
 
-  const threshold = monthsAhead(12);
-  const target = monthsAhead(24);
+  const today = new Date().toISOString().substring(0, 10);
+  const threshold = addMonthsISO(today, FOREVER_RENEW_WHEN_MONTHS);
+  const target = addMonthsISO(today, FOREVER_HORIZON_MONTHS);
+  let all = titles;
   const created: FinancialTitle[] = [];
-  const now = new Date().toISOString();
 
-  groups.forEach((list, key) => {
-    const last = [...list].sort((a, b) => a.competence.localeCompare(b.competence)).pop()!;
-    if (last.competence >= threshold) return;
-    const base = (last.titleNumber || '').replace(SERIES_SUFFIX, '');
-    const lastDay = Number(String(last.dueDate || '').substring(8, 10)) || 10;
-    let comp = last.competence;
-    for (let guard = 0; guard < 36; guard++) {
-      comp = advanceCompetence(comp, 1);
-      if (comp > target) break;
-      const [y, m] = comp.split('-').map(Number);
-      const day = Math.min(lastDay, getDaysInMonth(y, m));
-      const due = `${y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      created.push({
-        ...last,
-        id: `tit-ren-${key.replace(/[^A-Za-z0-9]+/g, "_")}-${comp}`,
-        titleNumber: `${base} - ${comp}`,
-        description: (last.description || '').replace(/\[Recorrente \d{4}-\d{2}\]/, `[Recorrente ${comp}]`),
-        competence: comp,
-        issueDate: due,
-        dueDate: due,
-        expectedCashDate: due,
-        originalAmount: last.originalAmount,
-        settledPrincipal: 0,
-        balancePrincipal: last.originalAmount,
-        accruedInterest: 0,
-        accruedFine: 0,
-        documentState: 'CONFIRMADO',
-        settlementState: 'ABERTO',
-        createdAt: now,
-        updatedAt: now
-      });
-    }
-    void key;
+  groups.forEach(list => {
+    const sorted = [...list].sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''));
+    const last = sorted[sorted.length - 1];
+    if (!last || (last.dueDate || '') >= threshold) return;
+    const freq = parseForever(last.notes) || 'MENSAL';
+    const step: Record<string, number> = { MENSAL: 1, TRIMESTRAL: 3, SEMESTRAL: 6, ANUAL: 12 };
+    const first = sorted[0];
+    const { newTitles } = buildRecurringTitles({ ...first, notes: first.notes }, {
+      startCompetence: advanceCompetence(last.competence, step[freq] || 1),
+      count: 0,
+      dueDay: Number(String(last.dueDate || '').substring(8, 10)) || 10,
+      dueMonth: inferDueMonthMode(last),
+      frequency: freq,
+      firstDueDate: isDayBased(freq) ? nextAfter(last.dueDate, freq) : undefined,
+      untilDate: target,
+      amount: last.originalAmount,
+      description: (last.description || '').replace(/\s*\[Recorrente [^\]]*\]\s*$/, ''),
+      counterpartyId: last.counterpartyId || '',
+      accountId: last.accountId,
+      existing: [...all, ...created],
+      forever: true
+    });
+    created.push(...newTitles.filter(t => !deleted.has(t.id)));
   });
 
-  if (created.length > 0) storage.saveTitles([...created, ...titles]);
+  if (created.length > 0) {
+    storage.saveTitles([...created, ...all]);
+    all = storage.getTitles();
+  }
   return created.length;
 }
+
 
 /** Contratos que se repetem todo mês: garante as faturas dos últimos meses e dos próximos 12. */
 export function renewContractInvoices() {

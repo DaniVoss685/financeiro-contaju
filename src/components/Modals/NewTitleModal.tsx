@@ -38,7 +38,8 @@ import { useIsSimpleMode } from '../../hooks/useViewMode';
 import { formatCompetenceShort } from '../../utils/dateUtils';
 import { describeCardInvoice, buildCardInstallments } from '../../utils/cardInvoice';
 import type { CreditCardPurchase } from '../../types';
-import { DueMonthMode, dueDateFor, RecurrenceFrequency, FREQUENCY_OPTIONS, DEFAULT_COUNT, COUNT_PRESETS, isDayBased, buildRecurrencePlan } from '../../services/recurrenceService';
+import { DueMonthMode, dueDateFor, RecurrenceFrequency, FREQUENCY_OPTIONS, DEFAULT_COUNT, COUNT_PRESETS, isDayBased, buildRecurrencePlan, RecurrenceEnd, endDateFor, foreverNote } from '../../services/recurrenceService';
+import { RecurrenceEndPicker } from '../Common/RecurrenceEndPicker';
 import { takeNewTitleTemplate } from '../../services/newTitleTemplate';
 import { cleanTitleDescription } from '../../utils/titleText';
 
@@ -76,6 +77,8 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
   const [launchMode, setLaunchMode] = useState<LaunchMode>('UNICO');
   const [recurringDueMonth, setRecurringDueMonth] = useState<DueMonthMode>('MESMO_MES');
   const [recurringFrequency, setRecurringFrequency] = useState<RecurrenceFrequency>('MENSAL');
+  const [recurringEnd, setRecurringEnd] = useState<RecurrenceEnd>('SEMPRE');
+  const [recurringUntil, setRecurringUntil] = useState('');
 
   // Filtro de Contraparte (no Contas a Pagar permite selecionar clientes!)
   const [counterpartyFilter, setCounterpartyFilter] = useState<CounterpartyFilterType>('TODOS');
@@ -375,16 +378,17 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
     }
 
     // 3. Conta Recorrente
-    if (launchMode === 'RECORRENTE' && recurringFrequency !== 'MENSAL') {
-      // Semanal, quinzenal, trimestral, semestral, anual
+    if (launchMode === 'RECORRENTE') {
+      // A data de vencimento é a 1ª vez; daí em diante repete na frequência escolhida, até a data ou "sempre" (2 anos prontos)
       const plan = buildRecurrencePlan({
         ref: { type, description: '__novo__' },
         startCompetence: competence,
-        count: Math.max(1, recurringMonths === 999 ? DEFAULT_COUNT[recurringFrequency] : recurringMonths || 1),
-        dueDay: recurringDay || 10,
+        count: 0,
+        dueDay: parseInt(String(dueDate || '').split('-')[2], 10) || recurringDay || 10,
         dueMonth: recurringDueMonth,
         frequency: recurringFrequency,
         firstDueDate: dueDate,
+        untilDate: recurringEnd === 'ATE' ? (recurringUntil || dueDate) : endDateFor(recurringEnd, recurringUntil),
         existing: []
       });
       return plan.map((p, i) => ({
@@ -395,30 +399,6 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
         expectedCashDate: p.dueDate,
         amount: originalAmount
       }));
-    }
-
-    if (launchMode === 'RECORRENTE') {
-      const months = recurringMonths === 999 ? 24 : Math.max(1, Math.min(120, recurringMonths || 12));
-      const items = [];
-
-      for (let i = 0; i < months; i++) {
-        const compStr = advanceCompetence(competence, i);
-        const [targetYear, targetMonth] = compStr.split('-').map(Number);
-
-        // Vencimento no mesmo mês da competência ou no mês seguinte (salário, FGTS, INSS), sem passar do último dia
-        void targetYear; void targetMonth;
-        const dueStr = dueDateFor(compStr, recurringDay || 10, recurringDueMonth);
-
-        items.push({
-          index: i + 1,
-          titleNumber: `${baseTitleNumber} - ${compStr}`,
-          competence: compStr,
-          dueDate: dueStr,
-          expectedCashDate: dueStr,
-          amount: originalAmount
-        });
-      }
-      return items;
     }
 
     return [];
@@ -435,6 +415,8 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
     recurringDay,
     recurringDueMonth,
     recurringFrequency,
+    recurringEnd,
+    recurringUntil,
     type
   ]);
 
@@ -459,6 +441,10 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
       if (onError) onError(msg);
     };
 
+    if (launchMode === 'RECORRENTE' && recurringEnd === 'ATE' && (!recurringUntil || recurringUntil < dueDate)) {
+      notifyError('Informe até quando repete (a data tem que ser depois do 1º vencimento).');
+      return;
+    }
     if (!description.trim()) {
       notifyError('Informe a descrição do lançamento.');
       return;
@@ -571,7 +557,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
       totalInstallments: launchMode === 'PARCELADO' ? calculatedItems.length : undefined,
       expectedBankAccountId: settlementBankAccountId || expectedBankAccountId || undefined,
       notes: (() => {
-        const mode = launchMode === 'RECORRENTE' && recurringMonths === 999 ? 'RECORRENTE SEMPRE' : launchMode;
+        const mode = launchMode === 'RECORRENTE' && recurringEnd === 'SEMPRE' ? foreverNote(recurringFrequency) : launchMode;
         return notes ? `${notes} ${launchMode !== 'UNICO' ? `(${mode})` : ''}` : (launchMode !== 'UNICO' ? `Gerado via lançamento ${mode.toLowerCase()}` : undefined);
       })(),
       createdAt: now,
@@ -1211,7 +1197,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                       </div>
                     </div>
 
-                    <div className={isDayBased(recurringFrequency) ? 'hidden' : ''}>
+                    <div className="hidden">
                       <label className="block font-semibold text-slate-700 mb-1">
                         {recurringFrequency === 'MENSAL' ? 'Dia do Vencimento Todo Mês *' : 'Dia do vencimento *'}
                       </label>
@@ -1236,7 +1222,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                       </PremiumSelect>
                     </div>
 
-                    <div>
+                    <div className="hidden">
                       <div className="flex items-center justify-between mb-1">
                         <label className="block font-semibold text-slate-700 text-xs">
                           {simple ? 'Por quanto tempo *' : 'Projetar Meses *'}
@@ -1318,6 +1304,12 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                     </div>
                   </div>
 
+                  <RecurrenceEndPicker
+                    end={recurringEnd}
+                    untilDate={recurringUntil}
+                    onChange={(e, d) => { setRecurringEnd(e); setRecurringUntil(d); }}
+                  />
+
                   <div className={isDayBased(recurringFrequency) ? 'hidden' : ''}>
                     <label className="block font-semibold text-slate-700 mb-1">Quando vence *</label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Quando vence">
@@ -1348,11 +1340,11 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                     <div className="flex items-center space-x-2">
                       <Repeat className="w-4 h-4 text-emerald-600 flex-shrink-0" />
                       <span>
-                        {recurringMonths === 999 ? <>Repete <strong>todo mês, sem data para acabar</strong>, com vencimento todo dia {recurringDay}{recurringDueMonth === 'MES_SEGUINTE' ? ' do mês seguinte à competência' : ''}. Os meses novos aparecem sozinhos.</> : <>Recorrência programada: <strong>{recurringMonths} lançamentos</strong> {isCustomRecurring ? '(personalizado)' : ''} {(FREQUENCY_OPTIONS.find(o => o.id === recurringFrequency)?.label.split(' (')[0] || 'Mensal').toLowerCase()}{isDayBased(recurringFrequency) ? <>, a partir do 1º vencimento (a cada {recurringFrequency === 'SEMANAL' ? 7 : 14} dias)</> : <> com vencimento todo dia {recurringDay}</>}{recurringDueMonth === 'MES_SEGUINTE' ? ' do mês seguinte à competência' : ''}.</>}
+                        <>Repete <strong>{(FREQUENCY_OPTIONS.find(o => o.id === recurringFrequency)?.label.split(' (')[0] || 'Mensal').toLowerCase()}</strong> a partir do 1º vencimento. {recurringEnd === 'SEMPRE' ? <>Ficam prontos <strong>{calculatedItems.length} lançamentos</strong> (2 anos) e o sistema cria mais sozinho quando faltar menos de 1 ano.</> : <>Serão criados <strong>{calculatedItems.length} lançamentos</strong>{calculatedItems.length > 0 ? <> até {calculatedItems[calculatedItems.length - 1].dueDate.split('-').reverse().join('/')}</> : null}.</>}</>
                       </span>
                     </div>
                     <span className="font-bold text-[var(--text-primary)]">
-                      {recurringMonths === 999 ? 'Valor por mês: ' + formatBRL(Number(originalAmount) || 0) : 'Total Projetado: ' + formatBRL(totalCalculatedAmount)}
+                      {recurringEnd === 'SEMPRE' ? 'Valor de cada vez: ' + formatBRL(Number(originalAmount) || 0) : 'Total: ' + formatBRL(totalCalculatedAmount)}
                     </span>
                   </div>
                 </div>

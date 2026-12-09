@@ -2,7 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { X, Layers, Calendar, CheckCircle2, AlertCircle, Repeat } from 'lucide-react';
 import { advanceCompetence } from '../../utils/dateUtils';
 import { formatBRL } from '../../services/financialEngine';
-import { DueMonthMode, inferDueMonthMode, buildRecurrencePlan, buildRecurringTitles, RecurrenceFrequency, FREQUENCY_OPTIONS, DEFAULT_COUNT, COUNT_PRESETS, isDayBased, nextAfter } from '../../services/recurrenceService';
+import { DueMonthMode, inferDueMonthMode, buildRecurrencePlan, buildRecurringTitles, RecurrenceFrequency, FREQUENCY_OPTIONS, DEFAULT_COUNT, COUNT_PRESETS, isDayBased, nextAfter, RecurrenceEnd, endDateFor } from '../../services/recurrenceService';
+import { RecurrenceEndPicker } from '../Common/RecurrenceEndPicker';
 import { PremiumSelect } from '../Common/PremiumSelect';
 import { FinancialTitle } from '../../types';
 import { storage } from '../../services/storageService';
@@ -42,6 +43,8 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
   // Tornar recorrente (repetir nos próximos meses)
   const [enableRecurring, setEnableRecurring] = useState(false);
   const [recurringCount, setRecurringCount] = useState<number>(12);
+  const [recurringEnd, setRecurringEnd] = useState<RecurrenceEnd>('SEMPRE');
+  const [recurringUntil, setRecurringUntil] = useState('');
   const [recurringFrequency, setRecurringFrequency] = useState<RecurrenceFrequency>('MENSAL');
   const STEP: Record<RecurrenceFrequency, number> = { SEMANAL: 0, QUINZENAL: 0, MENSAL: 1, TRIMESTRAL: 3, SEMESTRAL: 6, ANUAL: 12 };
   const startFor = (t: FinancialTitle) => advanceCompetence(t.competence, STEP[recurringFrequency] || 1);
@@ -72,12 +75,13 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
         dueMonth,
         existing: titles,
         frequency: recurringFrequency,
-        firstDueDate: firstDueFor(t)
+        firstDueDate: firstDueFor(t),
+        untilDate: endDateFor(recurringEnd, recurringUntil)
       });
       const toCreate = plan.filter(p => !p.exists && !p.closed);
       return { title: t, dueMonth, dueDay, plan, toCreate };
     });
-  }, [isOpen, enableRecurring, selectedTitleIds, recurringCount, recurringDayMode, recurringDueMonth, recurringFrequency]);
+  }, [isOpen, enableRecurring, selectedTitleIds, recurringCount, recurringDayMode, recurringDueMonth, recurringFrequency, recurringEnd, recurringUntil]);
   const recurringNewTotal = recurringPreview.reduce((s, p) => s + p.toCreate.length, 0);
   const recurringNewValue = recurringPreview.reduce((s, p) => s + p.toCreate.length * (p.title.originalAmount || 0), 0);
 
@@ -102,6 +106,10 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
     e.preventDefault();
     setErrorMessage('');
 
+    if (enableRecurring && recurringEnd === 'ATE' && !recurringUntil) {
+      setErrorMessage('Informe até quando repete.');
+      return;
+    }
     if (!enableCompetence && !enableDueDate && !enableAccount && !enableBank && !enableRecurring) {
       setErrorMessage('Selecione ao menos um campo para alterar em massa.');
       return;
@@ -194,7 +202,9 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
           dueMonth,
           existing: [...all, ...created],
           frequency: recurringFrequency,
-          firstDueDate: firstDueFor(t)
+          firstDueDate: firstDueFor(t),
+          untilDate: endDateFor(recurringEnd, recurringUntil),
+          forever: recurringEnd === 'SEMPRE'
         });
         created.push(...newTitles);
         baseUpdates.set(t.id, updatedBase);
@@ -212,7 +222,7 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
       action: 'ALTERACAO_EM_MASSA_TITULOS',
       module: type === 'RECEBER' ? 'Contas a Receber' : 'Contas a Pagar',
       recordId: `batch-${selectedTitleIds.length}`,
-      details: `Alteração em lote aplicada a ${updatedCount} lançamentos.${enableRecurring ? ` Recorrência: ${createdCount} lançamento(s) criados a partir de ${recurringTitlesCount} selecionado(s), ${recurringCount} meses.` : ''}`
+      details: `Alteração em lote aplicada a ${updatedCount} lançamentos.${enableRecurring ? ` Recorrência: ${createdCount} lançamento(s) criados a partir de ${recurringTitlesCount} selecionado(s), ${recurringEnd === 'SEMPRE' ? 'sempre' : 'até ' + recurringUntil}.` : ''}`
     });
 
     setDoneInfo({ updated: updatedCount, created: createdCount, recurringTitles: recurringTitlesCount });
@@ -466,8 +476,14 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
                     ))}
                   </div>
                 </div>
+                <RecurrenceEndPicker
+                  accent="purple"
+                  end={recurringEnd}
+                  untilDate={recurringUntil}
+                  onChange={(e, d) => { setRecurringEnd(e); setRecurringUntil(d); }}
+                />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
+                  <div className="hidden">
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">Repetir por *</label>
                     <PremiumSelect
                       value={recurringCount}

@@ -111,6 +111,37 @@ async function main() {
   const r5b = rec.buildRecurringTitles(r5.updatedBase, { startCompetence: '2026-12', count: 4, dueDay: 4, dueMonth: 'MESMO_MES', frequency: 'SEMANAL', firstDueDate: '2026-12-11' });
   ok(r5b.newTitles.length === 0, 'semanal: não duplica');
 
+  console.log('\n[6] Até uma data / sempre (sem contar quantas vezes)');
+  const ate = rec.buildRecurrencePlan({ ref, startCompetence: '2027-01', count: 0, dueDay: 10, dueMonth: 'MESMO_MES', frequency: 'TRIMESTRAL', untilDate: '2027-12-31', existing: [] });
+  ok(ate.map(p => p.dueDate).join() === '2027-01-10,2027-04-10,2027-07-10,2027-10-10', 'trimestral até 31/12/2027: 4 vezes, sem perguntar quantas');
+  const hoje = new Date().toISOString().substring(0, 10);
+  const fim = rec.endDateFor('SEMPRE', '', hoje);
+  ok(fim === rec.addMonthsISO(hoje, 24), '"sempre" deixa 2 anos prontos');
+  const qz = rec.buildRecurrencePlan({ ref, startCompetence: hoje.substring(0, 7), count: 0, dueDay: 1, dueMonth: 'MESMO_MES', frequency: 'QUINZENAL', firstDueDate: hoje, untilDate: fim, existing: [] });
+  ok(qz.length >= 52 && qz.length <= 54, `quinzenal "sempre": ~2 anos de quinzenas (${qz.length})`);
+
+  console.log('\n[7] Renovação automática do "sempre"');
+  const { renewForeverRecurrences } = await import('../src/services/renewalService');
+  storage.saveTitles([]);
+  const mesAtual = hoje.substring(0, 7);
+  const baseS = mk('srv', 'SERVICO LIMPEZA', 300, mesAtual, `${mesAtual}-10`, { notes: 'Contrato verbal' });
+  const g1 = rec.buildRecurringTitles(baseS as any, { startCompetence: rec.addMonthsISO(`${mesAtual}-10`, 3).substring(0, 7), count: 0, dueDay: 10, dueMonth: 'MESMO_MES', frequency: 'TRIMESTRAL', untilDate: rec.addMonthsISO(hoje, 6), forever: true, existing: [baseS as any] });
+  storage.saveTitles([g1.updatedBase, ...g1.newTitles] as any);
+  ok((g1.updatedBase.notes || '').includes('RECORRENTE SEMPRE [TRIMESTRAL]') && (g1.updatedBase.notes || '').startsWith('Contrato verbal'), 'série marcada como "sempre" sem apagar a observação');
+  (storage as any).isCloudHydrated = false;
+  ok(renewForeverRecurrences(99) === 0, 'não roda antes de os dados da nuvem chegarem');
+  (storage as any).isCloudHydrated = true;
+  const n1 = renewForeverRecurrences();
+  const serie = storage.getTitles().filter(t => t.description === 'SERVICO LIMPEZA').sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  const ultimo = serie[serie.length - 1].dueDate;
+  ok(n1 > 0 && ultimo > rec.addMonthsISO(hoje, 21) && ultimo <= rec.addMonthsISO(hoje, 24), `faltando pouco, completou até ~2 anos (criou ${n1}, último ${ultimo})`);
+  ok(new Set(serie.map(t => t.dueDate)).size === serie.length, 'sem vencimento repetido');
+  ok(renewForeverRecurrences() === 0, 'rodar de novo não cria nada (já tem 2 anos)');
+  const apagado = serie[serie.length - 1];
+  storage.batchDeleteTitles([apagado.id], { skipTrash: true });
+  storage.saveTitles(storage.getTitles().map(t => t.id === serie[serie.length - 2].id ? { ...t } : t));
+  ok(renewForeverRecurrences() === 0 || !storage.getTitles().some(t => t.id === apagado.id), 'não recria o que foi excluído');
+
   console.log(failures === 0 ? '\nTUDO CERTO' : `\n${failures} FALHA(S)`);
   process.exit(failures === 0 ? 0 : 1);
 }

@@ -51,6 +51,36 @@ export function addDaysISO(dateISO: string, days: number): string {
   return dt.toISOString().substring(0, 10);
 }
 
+/** "Sempre": quanto à frente fica pronto (o resto é criado sozinho quando for chegando perto). */
+export const FOREVER_HORIZON_MONTHS = 24;
+/** Quando faltar menos que isso de lançamentos prontos, a série "sempre" ganha mais. */
+export const FOREVER_RENEW_WHEN_MONTHS = 12;
+/** Marca gravada nas observações das séries que repetem "sempre" (até a pessoa parar). */
+export const FOREVER_MARK = 'RECORRENTE SEMPRE';
+
+export type RecurrenceEnd = 'SEMPRE' | 'ATE';
+
+export function addMonthsISO(dateISO: string, months: number): string {
+  const comp = advanceCompetence(dateISO.substring(0, 7), months);
+  const [y, m] = comp.split('-').map(Number);
+  const d = Math.min(Number(dateISO.substring(8, 10)) || 1, getDaysInMonth(y, m));
+  return `${comp}-${String(d).padStart(2, '0')}`;
+}
+
+/** Até que data criar agora: "sempre" = 2 anos à frente de hoje; "até" = a data escolhida. */
+export function endDateFor(end: RecurrenceEnd, untilDate?: string, today = new Date().toISOString().substring(0, 10)): string {
+  if (end === 'ATE') return untilDate || today; // sem data escolhida ainda: não projeta nada além de hoje
+  return addMonthsISO(today, FOREVER_HORIZON_MONTHS);
+}
+
+/** Marca da série "sempre" com a frequência (vai nas observações). */
+export const foreverNote = (f: RecurrenceFrequency) => `${FOREVER_MARK} [${f}]`;
+export function parseForever(notes?: string): RecurrenceFrequency | null {
+  if (!notes || !notes.includes(FOREVER_MARK)) return null;
+  const m = notes.match(/RECORRENTE SEMPRE \[(SEMANAL|QUINZENAL|MENSAL|TRIMESTRAL|SEMESTRAL|ANUAL)\]/);
+  return (m ? m[1] : 'MENSAL') as RecurrenceFrequency;
+}
+
 /** Próxima data depois de um vencimento, conforme a frequência (para sugerir o início). */
 export function nextAfter(dueDateISO: string, f: RecurrenceFrequency): string {
   return STEP_DAYS[f] ? addDaysISO(dueDateISO, STEP_DAYS[f]!) : dueDateISO;
@@ -96,15 +126,19 @@ export function buildRecurrencePlan(params: {
   frequency?: RecurrenceFrequency;
   /** Semanal/quinzenal: data do 1º vencimento */
   firstDueDate?: string;
+  /** Cria até esta data de vencimento (inclusive). Se vier, vale mais que count. */
+  untilDate?: string;
 }): RecurrencePlanItem[] {
   const existing = params.existing || storage.getTitles();
   const list: RecurrencePlanItem[] = [];
   const freq = params.frequency || 'MENSAL';
-  const max = Math.max(0, Math.min(isDayBased(freq) ? 260 : 120, params.count));
+  const until = params.untilDate;
+  const max = until ? 400 : Math.max(0, Math.min(isDayBased(freq) ? 260 : 120, params.count));
   if (isDayBased(freq)) {
     const first = params.firstDueDate || `${params.startCompetence}-${String(Math.min(28, params.dueDay || 1)).padStart(2, '0')}`;
     for (let i = 0; i < max; i++) {
       const dueDate = addDaysISO(first, i * STEP_DAYS[freq]!);
+      if (until && dueDate > until) break;
       const competence = dueDate.substring(0, 7);
       list.push({
         competence,
@@ -118,9 +152,11 @@ export function buildRecurrencePlan(params: {
   const step = STEP_MONTHS[freq] || 1;
   for (let i = 0; i < max; i++) {
     const competence = advanceCompetence(params.startCompetence, i * step);
+    const due = dueDateFor(competence, params.dueDay, params.dueMonth);
+    if (until && due > until) break;
     list.push({
       competence,
-      dueDate: dueDateFor(competence, params.dueDay, params.dueMonth),
+      dueDate: due,
       exists: existing.some(e => e.competence === competence && sameLaunch(e, params.ref)),
       closed: FinancialEngine.isPeriodClosed(competence)
     });
@@ -145,6 +181,9 @@ export function buildRecurringTitles(base: FinancialTitle, params: {
   firstDueDate?: string;
   accountId?: string;
   existing?: FinancialTitle[];
+  untilDate?: string;
+  /** Série "sempre": marca nas observações para o sistema criar mais quando for chegando perto */
+  forever?: boolean;
 }): { newTitles: FinancialTitle[]; updatedBase: FinancialTitle } {
   const description = (params.description ?? base.description ?? '').trim();
   const counterpartyId = params.counterpartyId !== undefined ? (params.counterpartyId || undefined) : base.counterpartyId;
@@ -157,20 +196,25 @@ export function buildRecurringTitles(base: FinancialTitle, params: {
     dueMonth: params.dueMonth,
     existing: params.existing,
     frequency: params.frequency,
-    firstDueDate: params.firstDueDate
+    firstDueDate: params.firstDueDate,
+    untilDate: params.untilDate
   });
   const dayBased = isDayBased(params.frequency || 'MENSAL');
 
   const seriesBase = (base.titleNumber || 'TIT').replace(SUFFIX, '').split(' - ')[0].trim() || 'TIT';
   const now = new Date().toISOString();
   const today = now.substring(0, 10);
-  const stamp = Date.now();
   const isPagar = base.type === 'PAGAR';
+  const freq = params.frequency || 'MENSAL';
+  const mark = params.forever ? foreverNote(freq) : '';
+  // Número fixo por série + data: dois aparelhos criando a mesma repetição gravam o MESMO registro (nunca duplica)
+  const seriesKey = `${base.id}`.replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 60);
+  const existingIds = new Set((params.existing || storage.getTitles()).map(t => t.id));
 
   const newTitles: FinancialTitle[] = plan
     .filter(p => !p.exists && !p.closed)
-    .map((p, i) => ({
-      id: `title-rec-${stamp}-${i}-${Math.random().toString(36).slice(2, 8)}`,
+    .map(p => ({
+      id: `title-rec-${seriesKey}-${dayBased ? p.dueDate : p.competence}`,
       companyId: base.companyId || 'comp-1',
       titleNumber: `${seriesBase} - ${dayBased ? p.dueDate : p.competence}`,
       type: base.type,
@@ -192,13 +236,16 @@ export function buildRecurringTitles(base: FinancialTitle, params: {
       accountId: params.accountId || base.accountId,
       expectedBankAccountId: base.expectedBankAccountId,
       barcode: undefined,
-      notes: `Lançamento recorrente ${(FREQUENCY_OPTIONS.find(o => o.id === (params.frequency || 'MENSAL'))?.label || 'mensal').split(' ')[0].toLowerCase()} [Recorrência]`,
+      notes: `Lançamento recorrente ${(FREQUENCY_OPTIONS.find(o => o.id === freq)?.label || 'mensal').split(' ')[0].toLowerCase()} [Recorrência]${mark ? ' ' + mark : ''}`,
       createdAt: now,
       updatedAt: now
-    } as FinancialTitle));
+    } as FinancialTitle))
+    .filter(t => !existingIds.has(t.id));
 
+  const baseNotes = base.notes || '';
   const updatedBase: FinancialTitle = {
     ...base,
+    notes: mark && !baseNotes.includes(FOREVER_MARK) ? (baseNotes ? `${baseNotes} ${mark}` : mark) : base.notes,
     titleNumber: SUFFIX.test(base.titleNumber || '') ? base.titleNumber : `${seriesBase} - ${dayBased ? base.dueDate : base.competence}`,
     originType: isPagar && base.originType !== 'CONTRATO' ? 'RECORRENCIA_PAGAR' : base.originType,
     updatedAt: now
