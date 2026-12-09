@@ -89,6 +89,28 @@ async function main() {
   ok(new Set(al.map(t => t.competence)).size === al.length, 'sem mês repetido mesmo com 2 aluguéis selecionados');
   void RecurringSeriesService;
 
+  console.log('\n[5] Semanal, quinzenal, trimestral, semestral e anual');
+  const ref = { type: 'PAGAR', description: 'FREQ TESTE' };
+  const sem = rec.buildRecurrencePlan({ ref, startCompetence: '2026-12', count: 5, dueDay: 1, dueMonth: 'MESMO_MES', frequency: 'SEMANAL', firstDueDate: '2026-12-28', existing: [] });
+  ok(sem.map(p => p.dueDate).join() === '2026-12-28,2027-01-04,2027-01-11,2027-01-18,2027-01-25', 'semanal: a cada 7 dias, virando o ano');
+  ok(sem[1].competence === '2027-01', 'semanal: competência é o mês do vencimento');
+  const qui = rec.buildRecurrencePlan({ ref, startCompetence: '2026-12', count: 3, dueDay: 1, dueMonth: 'MESMO_MES', frequency: 'QUINZENAL', firstDueDate: '2026-12-10', existing: [] });
+  ok(qui.map(p => p.dueDate).join() === '2026-12-10,2026-12-24,2027-01-07', 'quinzenal: a cada 14 dias');
+  const tri = rec.buildRecurrencePlan({ ref, startCompetence: '2027-01', count: 4, dueDay: 20, dueMonth: 'MESMO_MES', frequency: 'TRIMESTRAL', existing: [] });
+  ok(tri.map(p => p.competence).join() === '2027-01,2027-04,2027-07,2027-10', 'trimestral: jan, abr, jul, out');
+  const smt = rec.buildRecurrencePlan({ ref, startCompetence: '2027-06', count: 2, dueDay: 10, dueMonth: 'MES_SEGUINTE', frequency: 'SEMESTRAL', existing: [] });
+  ok(smt.map(p => p.dueDate).join() === '2027-07-10,2028-01-10', 'semestral com vencimento no mês seguinte');
+  const anu = rec.buildRecurrencePlan({ ref, startCompetence: '2027-03', count: 3, dueDay: 31, dueMonth: 'MESMO_MES', frequency: 'ANUAL', existing: [] });
+  ok(anu.map(p => p.dueDate).join() === '2027-03-31,2028-03-31,2029-03-31', 'anual');
+  const wk = mk('wk', 'DIARISTA', 150, '2026-12', '2026-12-04');
+  const r5 = rec.buildRecurringTitles(wk as any, { startCompetence: '2026-12', count: 4, dueDay: 4, dueMonth: 'MESMO_MES', frequency: 'SEMANAL', firstDueDate: '2026-12-11', existing: [wk as any] });
+  ok(r5.newTitles.length === 4 && new Set(r5.newTitles.map(t => t.titleNumber)).size === 4, 'semanal: 4 lançamentos com número próprio (vários no mesmo mês)');
+  storage.saveTitles([...storage.getTitles(), ...r5.newTitles, r5.updatedBase] as any);
+  const sd5 = detectSeriesDelete([storage.getTitles().find(t => t.id === 'wk')!]);
+  ok(!!sd5 && sd5.nextIds.length === 4, `semanal: "excluir este e os próximos" acha as 4 semanas (achou ${sd5?.nextIds.length})`);
+  const r5b = rec.buildRecurringTitles(r5.updatedBase, { startCompetence: '2026-12', count: 4, dueDay: 4, dueMonth: 'MESMO_MES', frequency: 'SEMANAL', firstDueDate: '2026-12-11' });
+  ok(r5b.newTitles.length === 0, 'semanal: não duplica');
+
   console.log(failures === 0 ? '\nTUDO CERTO' : `\n${failures} FALHA(S)`);
   process.exit(failures === 0 ? 0 : 1);
 }

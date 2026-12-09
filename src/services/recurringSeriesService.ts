@@ -47,6 +47,7 @@ export class RecurringSeriesService {
     if (!titleNumber) return '';
     return titleNumber
       .replace(/\s+-\s+\d+\/\d+$/, '')
+      .replace(/\s+-\s+\d{4}-\d{2}-\d{2}$/, '')
       .replace(/\s+-\s+\d{4}-\d{2}$/, '')
       .trim();
   }

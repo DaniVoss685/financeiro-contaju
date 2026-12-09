@@ -38,7 +38,7 @@ import { useIsSimpleMode } from '../../hooks/useViewMode';
 import { formatCompetenceShort } from '../../utils/dateUtils';
 import { describeCardInvoice, buildCardInstallments } from '../../utils/cardInvoice';
 import type { CreditCardPurchase } from '../../types';
-import { DueMonthMode, dueDateFor } from '../../services/recurrenceService';
+import { DueMonthMode, dueDateFor, RecurrenceFrequency, FREQUENCY_OPTIONS, DEFAULT_COUNT, COUNT_PRESETS, isDayBased, buildRecurrencePlan } from '../../services/recurrenceService';
 import { takeNewTitleTemplate } from '../../services/newTitleTemplate';
 import { cleanTitleDescription } from '../../utils/titleText';
 
@@ -75,6 +75,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
   // Modo de Lançamento (Único, Parcelado, Recorrente)
   const [launchMode, setLaunchMode] = useState<LaunchMode>('UNICO');
   const [recurringDueMonth, setRecurringDueMonth] = useState<DueMonthMode>('MESMO_MES');
+  const [recurringFrequency, setRecurringFrequency] = useState<RecurrenceFrequency>('MENSAL');
 
   // Filtro de Contraparte (no Contas a Pagar permite selecionar clientes!)
   const [counterpartyFilter, setCounterpartyFilter] = useState<CounterpartyFilterType>('TODOS');
@@ -105,11 +106,11 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
   useEffect(() => {
     if (!dueDate) return;
     if (launchMode === 'RECORRENTE') {
-      setCompetence(recurringDueMonth === 'MES_SEGUINTE' ? advanceCompetence(dueDate.substring(0, 7), -1) : dueDate.substring(0, 7));
+      setCompetence(recurringDueMonth === 'MES_SEGUINTE' && !isDayBased(recurringFrequency) ? advanceCompetence(dueDate.substring(0, 7), -1) : dueDate.substring(0, 7));
     } else if (simple) {
       setCompetence(dueDate.substring(0, 7));
     }
-  }, [simple, dueDate, launchMode, recurringDueMonth]);
+  }, [simple, dueDate, launchMode, recurringDueMonth, recurringFrequency]);
 
   // Valores e Modo Parcelado/Recorrente
   const [originalAmount, setOriginalAmount] = useState<number>(0);
@@ -374,6 +375,28 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
     }
 
     // 3. Conta Recorrente
+    if (launchMode === 'RECORRENTE' && recurringFrequency !== 'MENSAL') {
+      // Semanal, quinzenal, trimestral, semestral, anual
+      const plan = buildRecurrencePlan({
+        ref: { type, description: '__novo__' },
+        startCompetence: competence,
+        count: Math.max(1, recurringMonths === 999 ? DEFAULT_COUNT[recurringFrequency] : recurringMonths || 1),
+        dueDay: recurringDay || 10,
+        dueMonth: recurringDueMonth,
+        frequency: recurringFrequency,
+        firstDueDate: dueDate,
+        existing: []
+      });
+      return plan.map((p, i) => ({
+        index: i + 1,
+        titleNumber: `${baseTitleNumber} - ${isDayBased(recurringFrequency) ? p.dueDate : p.competence}`,
+        competence: p.competence,
+        dueDate: p.dueDate,
+        expectedCashDate: p.dueDate,
+        amount: originalAmount
+      }));
+    }
+
     if (launchMode === 'RECORRENTE') {
       const months = recurringMonths === 999 ? 24 : Math.max(1, Math.min(120, recurringMonths || 12));
       const items = [];
@@ -410,7 +433,9 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
     installmentsCount, 
     recurringMonths, 
     recurringDay,
-    recurringDueMonth
+    recurringDueMonth,
+    recurringFrequency,
+    type
   ]);
 
   const selectedCard = cards.find(c => c.id === cardId) || null;
@@ -762,7 +787,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                 }`}
               >
                 <Repeat className="w-4 h-4 shrink-0" />
-                <span className="text-center">{simple ? 'Todo mês' : 'Recorrente'}</span>
+                <span className="text-center">{simple ? 'Repetir' : 'Recorrente'}</span>
               </button>
             </div>
 
@@ -1150,10 +1175,35 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
               {/* Modo Conta Recorrente */}
               {launchMode === 'RECORRENTE' && (
                 <div className="space-y-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Repete a cada *</label>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Frequência">
+                      {FREQUENCY_OPTIONS.map(o => (
+                        <button
+                          key={o.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={recurringFrequency === o.id}
+                          onClick={() => {
+                            setRecurringFrequency(o.id);
+                            setIsCustomRecurring(false);
+                            setRecurringMonths(o.id === 'MENSAL' ? 12 : DEFAULT_COUNT[o.id]);
+                          }}
+                          className={`rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                            recurringFrequency === o.id
+                              ? 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500 text-slate-900'
+                              : 'border-slate-300 bg-white text-slate-700 hover:border-amber-400'
+                          }`}
+                        >
+                          {o.label.split(' (')[0]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
-                        Valor Mensal Fixo (R$) *
+                        {recurringFrequency === 'MENSAL' ? 'Valor Mensal Fixo (R$) *' : 'Valor de cada vez (R$) *'}
                       </label>
                       <div className="relative">
                         <span className="absolute left-3 top-2 font-bold text-slate-400">R$</span>
@@ -1161,9 +1211,9 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                       </div>
                     </div>
 
-                    <div>
+                    <div className={isDayBased(recurringFrequency) ? 'hidden' : ''}>
                       <label className="block font-semibold text-slate-700 mb-1">
-                        Dia do Vencimento Todo Mês *
+                        {recurringFrequency === 'MENSAL' ? 'Dia do Vencimento Todo Mês *' : 'Dia do vencimento *'}
                       </label>
                       <PremiumSelect
                         value={recurringDay}
@@ -1213,7 +1263,12 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                           }}
                           className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 font-semibold"
                         >
-                          <option value={999}>Sempre (todo mês, sem data para acabar)</option>
+                          {recurringFrequency !== 'MENSAL' && COUNT_PRESETS[recurringFrequency].map(n => {
+                            const fi = FREQUENCY_OPTIONS.find(o => o.id === recurringFrequency)!;
+                            return <option key={n} value={n}>{n} {n === 1 ? fi.unit : fi.units}</option>;
+                          })}
+                          {recurringFrequency === 'MENSAL' && <option value={999}>Sempre (todo mês, sem data para acabar)</option>}
+                          {recurringFrequency === 'MENSAL' && <>
                           <option value={1}>1 mês</option>
                           <option value={2}>2 meses</option>
                           <option value={3}>3 meses</option>
@@ -1229,6 +1284,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                           <option value={36}>36 meses (3 anos)</option>
                           <option value={48}>48 meses (4 anos)</option>
                           <option value={60}>60 meses (5 anos)</option>
+                          </>}
                           <option value="CUSTOM">Outra quantidade (personalizada)...</option>
                         </PremiumSelect>
                       ) : (
@@ -1262,7 +1318,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                     </div>
                   </div>
 
-                  <div>
+                  <div className={isDayBased(recurringFrequency) ? 'hidden' : ''}>
                     <label className="block font-semibold text-slate-700 mb-1">Quando vence *</label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Quando vence">
                       {([
@@ -1292,7 +1348,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                     <div className="flex items-center space-x-2">
                       <Repeat className="w-4 h-4 text-emerald-600 flex-shrink-0" />
                       <span>
-                        {recurringMonths === 999 ? <>Repete <strong>todo mês, sem data para acabar</strong>, com vencimento todo dia {recurringDay}{recurringDueMonth === 'MES_SEGUINTE' ? ' do mês seguinte à competência' : ''}. Os meses novos aparecem sozinhos.</> : <>Recorrência programada: <strong>{recurringMonths} lançamentos</strong> {isCustomRecurring ? '(personalizado)' : ''} mensais com vencimento todo dia {recurringDay}{recurringDueMonth === 'MES_SEGUINTE' ? ' do mês seguinte à competência' : ''}.</>}
+                        {recurringMonths === 999 ? <>Repete <strong>todo mês, sem data para acabar</strong>, com vencimento todo dia {recurringDay}{recurringDueMonth === 'MES_SEGUINTE' ? ' do mês seguinte à competência' : ''}. Os meses novos aparecem sozinhos.</> : <>Recorrência programada: <strong>{recurringMonths} lançamentos</strong> {isCustomRecurring ? '(personalizado)' : ''} {(FREQUENCY_OPTIONS.find(o => o.id === recurringFrequency)?.label.split(' (')[0] || 'Mensal').toLowerCase()}{isDayBased(recurringFrequency) ? <>, a partir do 1º vencimento (a cada {recurringFrequency === 'SEMANAL' ? 7 : 14} dias)</> : <> com vencimento todo dia {recurringDay}</>}{recurringDueMonth === 'MES_SEGUINTE' ? ' do mês seguinte à competência' : ''}.</>}
                       </span>
                     </div>
                     <span className="font-bold text-[var(--text-primary)]">
@@ -1582,7 +1638,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                   <div className="flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
                     <span className="font-bold text-xs uppercase tracking-wider text-slate-200">
-                      {launchMode === 'RECORRENTE' ? `Prévia dos meses (${calculatedItems.length})` : (simple ? `Parcelas (${calculatedItems.length})` : `Prévia das parcelas (${calculatedItems.length})`)}
+                      {launchMode === 'RECORRENTE' ? `Prévia (${calculatedItems.length} vezes)` : (simple ? `Parcelas (${calculatedItems.length})` : `Prévia das parcelas (${calculatedItems.length})`)}
                     </span>
                   </div>
                   <span className="text-xs font-mono font-bold text-emerald-400">
@@ -1663,7 +1719,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                 </div>
                 {calculatedItems.length > 1 && (
                   <span className="text-slate-500 ml-1.5">
-                    ({calculatedItems.length} {launchMode === 'PARCELADO' ? 'parcelas' : 'meses'})
+                    ({calculatedItems.length} {launchMode === 'PARCELADO' ? 'parcelas' : (recurringFrequency === 'MENSAL' ? 'meses' : 'vezes')})
                   </span>
                 )}
               </div>
@@ -1687,7 +1743,7 @@ export const NewTitleModal: React.FC<NewTitleModalProps> = ({
                   <PlusCircle className="w-4 h-4 shrink-0" />
                   <span>
                     {calculatedItems.length > 1 
-                      ? (simple ? `Salvar ${calculatedItems.length} parcelas (${formatBRL(totalCalculatedAmount)})` : `Lançar ${calculatedItems.length} Títulos (${formatBRL(totalCalculatedAmount)})`)
+                      ? (simple ? `Salvar ${calculatedItems.length} ${launchMode === 'RECORRENTE' ? 'lançamentos' : 'parcelas'} (${formatBRL(totalCalculatedAmount)})` : `Lançar ${calculatedItems.length} Títulos (${formatBRL(totalCalculatedAmount)})`)
                       : 'Salvar Lançamento'
                     }
                   </span>

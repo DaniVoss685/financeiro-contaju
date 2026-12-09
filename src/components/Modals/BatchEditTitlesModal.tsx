@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { X, Layers, Calendar, CheckCircle2, AlertCircle, Repeat } from 'lucide-react';
 import { advanceCompetence } from '../../utils/dateUtils';
 import { formatBRL } from '../../services/financialEngine';
-import { DueMonthMode, inferDueMonthMode, buildRecurrencePlan, buildRecurringTitles } from '../../services/recurrenceService';
+import { DueMonthMode, inferDueMonthMode, buildRecurrencePlan, buildRecurringTitles, RecurrenceFrequency, FREQUENCY_OPTIONS, DEFAULT_COUNT, COUNT_PRESETS, isDayBased, nextAfter } from '../../services/recurrenceService';
 import { PremiumSelect } from '../Common/PremiumSelect';
 import { FinancialTitle } from '../../types';
 import { storage } from '../../services/storageService';
@@ -42,6 +42,10 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
   // Tornar recorrente (repetir nos próximos meses)
   const [enableRecurring, setEnableRecurring] = useState(false);
   const [recurringCount, setRecurringCount] = useState<number>(12);
+  const [recurringFrequency, setRecurringFrequency] = useState<RecurrenceFrequency>('MENSAL');
+  const STEP: Record<RecurrenceFrequency, number> = { SEMANAL: 0, QUINZENAL: 0, MENSAL: 1, TRIMESTRAL: 3, SEMESTRAL: 6, ANUAL: 12 };
+  const startFor = (t: FinancialTitle) => advanceCompetence(t.competence, STEP[recurringFrequency] || 1);
+  const firstDueFor = (t: FinancialTitle) => (isDayBased(recurringFrequency) && t.dueDate ? nextAfter(t.dueDate, recurringFrequency) : undefined);
   const [recurringDayMode, setRecurringDayMode] = useState<number>(0); // 0 = o mesmo dia de cada lançamento
   const [recurringDueMonth, setRecurringDueMonth] = useState<'AUTO' | DueMonthMode>('AUTO');
   const [doneInfo, setDoneInfo] = useState<{ updated: number; created: number; recurringTitles: number } | null>(null);
@@ -62,16 +66,18 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
       const dueDay = recurringDayMode || parseInt((t.dueDate || '').split('-')[2] || '10', 10) || 10;
       const plan = buildRecurrencePlan({
         ref: { type: t.type, counterpartyId: t.counterpartyId, description: t.description || '' },
-        startCompetence: advanceCompetence(t.competence, 1),
+        startCompetence: startFor(t),
         count: recurringCount,
         dueDay,
         dueMonth,
-        existing: titles
+        existing: titles,
+        frequency: recurringFrequency,
+        firstDueDate: firstDueFor(t)
       });
       const toCreate = plan.filter(p => !p.exists && !p.closed);
       return { title: t, dueMonth, dueDay, plan, toCreate };
     });
-  }, [isOpen, enableRecurring, selectedTitleIds, recurringCount, recurringDayMode, recurringDueMonth]);
+  }, [isOpen, enableRecurring, selectedTitleIds, recurringCount, recurringDayMode, recurringDueMonth, recurringFrequency]);
   const recurringNewTotal = recurringPreview.reduce((s, p) => s + p.toCreate.length, 0);
   const recurringNewValue = recurringPreview.reduce((s, p) => s + p.toCreate.length * (p.title.originalAmount || 0), 0);
 
@@ -182,11 +188,13 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
         const dueMonth: DueMonthMode = recurringDueMonth === 'AUTO' ? inferDueMonthMode(t) : recurringDueMonth;
         const dueDay = recurringDayMode || parseInt((t.dueDate || '').split('-')[2] || '10', 10) || 10;
         const { newTitles, updatedBase } = buildRecurringTitles(t, {
-          startCompetence: advanceCompetence(t.competence, 1),
+          startCompetence: startFor(t),
           count: recurringCount,
           dueDay,
           dueMonth,
-          existing: [...all, ...created]
+          existing: [...all, ...created],
+          frequency: recurringFrequency,
+          firstDueDate: firstDueFor(t)
         });
         created.push(...newTitles);
         baseUpdates.set(t.id, updatedBase);
@@ -435,8 +443,29 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
             {enableRecurring && (
               <div className="pt-2 pl-6 space-y-3">
                 <p className="text-[11px] text-slate-600 leading-relaxed">
-                  Cada lançamento selecionado se repete a partir do mês seguinte à competência dele, com o mesmo valor, descrição, fornecedor e categoria.
+                  Cada lançamento selecionado se repete depois dele, com o mesmo valor, descrição, fornecedor e categoria.
                 </p>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Repete a cada *</label>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Frequência">
+                    {FREQUENCY_OPTIONS.map(o => (
+                      <button
+                        key={o.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={recurringFrequency === o.id}
+                        onClick={() => { setRecurringFrequency(o.id); setRecurringCount(DEFAULT_COUNT[o.id]); }}
+                        className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                          recurringFrequency === o.id
+                            ? 'border-purple-500 bg-purple-100/80 ring-1 ring-purple-500 text-slate-900'
+                            : 'border-slate-300 bg-white text-slate-700 hover:border-purple-400'
+                        }`}
+                      >
+                        {o.label.split(' (')[0]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">Repetir por *</label>
@@ -445,12 +474,13 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
                       onChange={(e) => setRecurringCount(parseInt(e.target.value, 10) || 12)}
                       className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white font-medium cursor-pointer"
                     >
-                      {[2, 3, 6, 9, 11, 12, 18, 24, 36].map(n => (
-                        <option key={n} value={n}>{n} meses{n === 12 ? ' (1 ano)' : ''}</option>
-                      ))}
+                      {COUNT_PRESETS[recurringFrequency].map(n => {
+                        const fi = FREQUENCY_OPTIONS.find(o => o.id === recurringFrequency)!;
+                        return <option key={n} value={n}>{n} {n === 1 ? fi.unit : fi.units}</option>;
+                      })}
                     </PremiumSelect>
                   </div>
-                  <div>
+                  <div className={isDayBased(recurringFrequency) ? 'hidden' : ''}>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">Dia do vencimento *</label>
                     <PremiumSelect
                       value={recurringDayMode}
@@ -464,7 +494,7 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
                     </PremiumSelect>
                   </div>
                 </div>
-                <div>
+                <div className={isDayBased(recurringFrequency) ? 'hidden' : ''}>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">Quando vence *</label>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Quando vence">
                     {([
@@ -514,7 +544,7 @@ export const BatchEditTitlesModal: React.FC<BatchEditTitlesModalProps> = ({
                             {p.toCreate.length === 0
                               ? 'Nada novo: os próximos meses já existem.'
                               : <>
-                                  {p.toCreate.length} mês(es): competência {fmtComp(first.competence)} a {fmtComp(last.competence)} · 1º vencimento {fmtDate(first.dueDate)}
+                                  {p.toCreate.length} vez(es): vencimentos de {fmtDate(first.dueDate)} a {fmtDate(last.dueDate)}
                                   {p.dueMonth === 'MES_SEGUINTE' ? ' (mês seguinte)' : ''}
                                   {skipped > 0 ? ` · ${skipped} já existe(m)` : ''}
                                 </>}
