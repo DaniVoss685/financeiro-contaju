@@ -78,7 +78,7 @@ export function calculateReconciliationSimilarity(
   }
 
   // =========================================================================
-  // 1. CRITÉRIO VALOR (0 a 50 pontos)
+  // 1. CRITÉRIO VALOR (0 a 60 pontos) — o mais importante: valor parecido já indica forte que é o mesmo
   // =========================================================================
   const stmtAbsAmount = Math.abs(stmt.amount);
   const targetTitleAmount = title.balancePrincipal > 0 ? title.balancePrincipal : title.originalAmount;
@@ -88,28 +88,34 @@ export function calculateReconciliationSimilarity(
   let amountSummary = '';
 
   if (diffAmount <= 0.01) {
-    amountScore = 50;
+    amountScore = 60;
     amountSummary = 'Mesmo valor';
   } else if (diffAmount <= 0.05) {
-    amountScore = 47;
+    amountScore = 59;
     amountSummary = `Centavos de dif. (R$ ${diffAmount.toFixed(2)})`;
   } else if (diffAmount <= 5.00 || (targetTitleAmount > 0 && diffAmount <= targetTitleAmount * 0.01)) {
     // Tolerância para tarifas bancárias retidas de boletos ou encargos leves
-    amountScore = 38;
+    amountScore = 56;
     amountSummary = `Dif. de R$ ${diffAmount.toFixed(2)} (tarifa/taxa)`;
+  } else if (targetTitleAmount > 0 && diffAmount <= targetTitleAmount * 0.03) {
+    amountScore = 52;
+    amountSummary = `Valor muito próximo (dif. R$ ${diffAmount.toFixed(2)})`;
   } else if (targetTitleAmount > 0 && diffAmount <= targetTitleAmount * 0.05) {
-    amountScore = 25;
+    amountScore = 46;
     amountSummary = `Variação até 5% (R$ ${diffAmount.toFixed(2)})`;
   } else if (targetTitleAmount > 0 && diffAmount <= targetTitleAmount * 0.10) {
-    amountScore = 12;
+    amountScore = 34;
     amountSummary = `Variação até 10% (R$ ${diffAmount.toFixed(2)})`;
+  } else if (targetTitleAmount > 0 && diffAmount <= targetTitleAmount * 0.20) {
+    amountScore = 16;
+    amountSummary = `Variação até 20% (R$ ${diffAmount.toFixed(2)})`;
   } else {
     amountScore = 0;
     amountSummary = `Diferença grande de valor (R$ ${diffAmount.toFixed(2)})`;
   }
 
   // =========================================================================
-  // 2. CRITÉRIO DATA (0 a 30 pontos)
+  // 3º CRITÉRIO: DATA de vencimento x pagamento (0 a 15 pontos)
   // =========================================================================
   // Compara contra a data mais favorável: expectedCashDate ou dueDate
   const stmtDateMs = new Date(stmt.date).getTime();
@@ -124,20 +130,20 @@ export function calculateReconciliationSimilarity(
   let dateSummary = '';
 
   if (minDayDiff <= 0.1) {
-    dateScore = 30;
+    dateScore = 15;
     dateSummary = 'Mesma data';
   } else if (minDayDiff <= 1.1) {
-    dateScore = 27;
+    dateScore = 14;
     dateSummary = '1 dia de diferença';
   } else if (minDayDiff <= 3.1) {
     // Janela de compensação bancária de final de semana (sexta -> segunda)
-    dateScore = 22;
+    dateScore = 12;
     dateSummary = `${Math.round(minDayDiff)} dias dif. (fim de semana)`;
   } else if (minDayDiff <= 5.1) {
-    dateScore = 15;
+    dateScore = 9;
     dateSummary = `${Math.round(minDayDiff)} dias de diferença`;
   } else if (minDayDiff <= 10.1) {
-    dateScore = 8;
+    dateScore = 6;
     dateSummary = `${Math.round(minDayDiff)} dias de diferença`;
   } else if (minDayDiff <= 20.1) {
     dateScore = 3;
@@ -148,7 +154,7 @@ export function calculateReconciliationSimilarity(
   }
 
   // =========================================================================
-  // 3. CRITÉRIO DESCRIÇÃO / ENTIDADE / FAVORECIDO / BOLETO (0 a 20 pontos)
+  // 2º CRITÉRIO: DESCRIÇÃO / FAVORECIDO / DOCUMENTO / BOLETO (0 a 25 pontos)
   // =========================================================================
   const bankInfo = cleanBankDescription(stmt.description);
   let descriptionScore = 0;
@@ -167,7 +173,7 @@ export function calculateReconciliationSimilarity(
       (rawStmtDoc && (rawStmtDoc.includes(rawBarcode) || rawBarcode.includes(rawStmtDoc) || (rawStmtDoc.length >= 6 && rawBarcode.includes(rawStmtDoc)))) ||
       (rawStmtDescDigits && (rawStmtDescDigits.includes(rawBarcode) || rawStmtDescDigits.includes(barcodeTail)))
     ) {
-      descriptionScore = 20;
+      descriptionScore = 25;
       descriptionSummary = 'Boleto / Linha Digitável Coincidente';
       isBoletoMatched = true;
     }
@@ -178,7 +184,7 @@ export function calculateReconciliationSimilarity(
       (rawStmtDoc && (rawStmtDoc === rawDocNum || rawStmtDoc.includes(rawDocNum) || rawDocNum.includes(rawStmtDoc))) ||
       (rawStmtDescDigits && rawStmtDescDigits.includes(rawDocNum))
     ) {
-      descriptionScore = 20;
+      descriptionScore = 25;
       descriptionSummary = `Nosso Número / Doc Bancário ${title.bankDocumentNumber} Confirmado`;
       isBoletoMatched = true;
     }
@@ -190,7 +196,7 @@ export function calculateReconciliationSimilarity(
     if (rawDoc && bankInfo.docDigits) {
       const cleanDoc = rawDoc.replace(/\D/g, '');
       if (cleanDoc && (bankInfo.docDigits.includes(cleanDoc) || cleanDoc.includes(bankInfo.docDigits))) {
-        descriptionScore = 20;
+        descriptionScore = 25;
         descriptionSummary = `Documento ${rawDoc} identificado`;
       }
     }
@@ -224,16 +230,16 @@ export function calculateReconciliationSimilarity(
     }
 
     if (hasFavorecidoMatch && matchesCount >= 2) {
-      descriptionScore = 20;
+      descriptionScore = 25;
       descriptionSummary = `Favorecido confirmado (${counterparty?.tradeName || counterparty?.name})`;
     } else if (hasFavorecidoMatch) {
-      descriptionScore = 16;
+      descriptionScore = 22;
       descriptionSummary = `Favorecido identificado (${counterparty?.tradeName || counterparty?.name})`;
     } else if (matchesCount >= 2) {
-      descriptionScore = 14;
+      descriptionScore = 20;
       descriptionSummary = 'Descrição semelhante';
     } else if (matchesCount === 1) {
-      descriptionScore = 8;
+      descriptionScore = 16;
       descriptionSummary = 'Palavra-chave coincidente';
     } else {
       descriptionScore = 0;
@@ -251,16 +257,16 @@ export function calculateReconciliationSimilarity(
   // Se o extrato for menor que o saldo do título, e favorecido/documento ou descrição baterem bem
   if (stmtAbsAmount < targetTitleAmount - 0.005 && targetTitleAmount > 0) {
     const pct = Math.round((stmtAbsAmount / targetTitleAmount) * 100);
-    const hasStrongIdentity = isBoletoMatched || descriptionScore >= 14;
+    const hasStrongIdentity = isBoletoMatched || descriptionScore >= 20;
 
     // Se identificação do favorecido/documento for forte ou tiver descrição compatível com data aceitável
-    if (pct >= 2 && pct <= 98 && (hasStrongIdentity || (descriptionScore >= 8 && dateScore >= 8))) {
+    if (pct >= 2 && pct <= 98 && (hasStrongIdentity || (descriptionScore >= 16 && dateScore >= 6))) {
       isPartialMatch = true;
       partialPercentage = pct;
       remainingBalanceEstimated = Math.round((targetTitleAmount - stmtAbsAmount) * 100) / 100;
 
       // Atribui pontuação balanceada para o critério valor em baixa parcial
-      const partialAmountScore = hasStrongIdentity ? 36 : 28;
+      const partialAmountScore = hasStrongIdentity ? 43 : 34;
       if (amountScore < partialAmountScore) {
         amountScore = partialAmountScore;
         amountSummary = `💡 Pagamento Parcial (${pct}% do saldo • Restará R$ ${remainingBalanceEstimated.toFixed(2).replace('.', ',')})`;
@@ -297,14 +303,13 @@ export function calculateReconciliationSimilarity(
     if (isBoletoMatched) {
       summaryParts.push('Boleto / Linha Digitável Confirmada');
     }
-    if (amountScore >= 45) summaryParts.push('Mesmo valor');
-    else if (amountScore >= 35) summaryParts.push('Valor próximo');
+    if (amountScore >= 56) summaryParts.push('Mesmo valor');
+    else if (amountScore >= 46) summaryParts.push('Valor próximo');
   }
 
-  if (dateScore >= 27) summaryParts.push(dateSummary);
-  else if (dateScore >= 20) summaryParts.push(dateSummary);
+  if (dateScore >= 12) summaryParts.push(dateSummary);
 
-  if (!isBoletoMatched && descriptionScore >= 14 && !isPartialMatch) summaryParts.push(descriptionSummary);
+  if (!isBoletoMatched && descriptionScore >= 20 && !isPartialMatch) summaryParts.push(descriptionSummary);
 
   const summaryBadge = summaryParts.length > 0 ? summaryParts.join(' • ') : 'Pouca aderência';
 

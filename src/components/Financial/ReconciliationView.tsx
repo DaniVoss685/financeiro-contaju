@@ -482,6 +482,9 @@ export const ReconciliationView: React.FC = () => {
   const isMultiSelection = selectedStmtIds.length > 1 || selectedTitleIds.length > 1;
   const multiDifference = Math.round((totalStmtsAmount - totalTitlesAmount) * 100) / 100;
   const isMultiExact = Math.abs(multiDifference) < 0.005;
+  // N pagamentos do extrato → 1 título, somando menos que o saldo (baixa parcial, o resto fica em aberto)
+  const isPartialNx1 = selectedStmtIds.length > 1 && selectedTitles.length === 1 && !isMultiExact &&
+    totalStmtsAmount < ((selectedTitles[0].balancePrincipal > 0 ? selectedTitles[0].balancePrincipal : selectedTitles[0].originalAmount) - 0.005);
 
   // Pré-visualização Automática do Impacto no Fluxo de Caixa / Saldo Bancário (Sugestão 1)
   const bankAccountImpact = useMemo(() => {
@@ -1104,32 +1107,41 @@ export const ReconciliationView: React.FC = () => {
         alreadySettledCount++;
         successfullySettledTitleIds.push(targetTitle.id);
       } else {
-        const titleBalance = targetTitle.balancePrincipal > 0 ? targetTitle.balancePrincipal : targetTitle.originalAmount;
-        const rawDate = selectedStmts[0]?.date || today;
-        const effectiveDate = rawDate > today ? today : rawDate;
-        
-        // Baixa o valor total dos extratos (respeitando o saldo do título)
-        const principalToSettle = Math.min(titleBalance, totalStmtsAmount);
-        const diffSurplus = Math.max(0, Math.round((totalStmtsAmount - titleBalance) * 100) / 100);
-
-        const res = FinancialEngine.postSettlement({
-          titleId: targetTitle.id,
-          settlementDate: effectiveDate,
-          bankAccountId: selectedStmts[0]?.bankAccountId || selectedAccountId,
-          principalSettled: principalToSettle,
-          discount: 0,
-          interest: diffSurplus,
-          fine: 0,
-          bankFee: 0,
-          notes: `Baixa via conciliação de ${selectedStmts.length} extratos: ${selectedStmts.map(s => `${s.description} (${formatBRL(s.amount)})`).join(' + ')}`,
-          voucherRef: selectedStmts.map(s => s.fitId).filter(Boolean).slice(0, 3).join(';')
+        // Uma baixa por lançamento do extrato, cada uma com a SUA data e o SEU valor
+        // (ex.: honorário de R$ 600 pago em 3 Pix de R$ 200 em dias diferentes): saldo do banco e fluxo de caixa certos
+        let remaining = targetTitle.balancePrincipal > 0 ? targetTitle.balancePrincipal : targetTitle.originalAmount;
+        const ordered = [...selectedStmts].sort((x, y) => (x.date || '').localeCompare(y.date || ''));
+        let ok = 0;
+        ordered.forEach((st, idx) => {
+          const amt = Math.round(Math.abs(Number(st.amount) || 0) * 100) / 100;
+          const isLast = idx === ordered.length - 1;
+          const principal = Math.round(Math.min(remaining, amt) * 100) / 100;
+          // O que passar do saldo no último entra como acréscimo (juros), para o banco bater
+          const surplus = isLast ? Math.max(0, Math.round((amt - principal) * 100) / 100) : 0;
+          if (principal <= 0 && surplus <= 0) return;
+          const rawDate = st.date || today;
+          const res = FinancialEngine.postSettlement({
+            titleId: targetTitle.id,
+            settlementDate: rawDate > today ? today : rawDate,
+            bankAccountId: st.bankAccountId || selectedAccountId,
+            principalSettled: principal,
+            discount: 0,
+            interest: surplus,
+            fine: 0,
+            bankFee: 0,
+            notes: `Baixa via conciliação (${idx + 1}/${ordered.length}): ${st.description} (${formatBRL(st.amount)})`,
+            voucherRef: st.fitId || undefined
+          });
+          if (res.success) {
+            ok++;
+            remaining = Math.round((remaining - principal) * 100) / 100;
+          } else {
+            errors.push(`${targetTitle.titleNumber} (${formatBRL(st.amount)}): ${res.message}`);
+          }
         });
-
-        if (res.success) {
+        if (ok > 0) {
           settledCount++;
           successfullySettledTitleIds.push(targetTitle.id);
-        } else {
-          errors.push(`${targetTitle.titleNumber}: ${res.message}`);
         }
       }
     } else {
@@ -1222,7 +1234,7 @@ export const ReconciliationView: React.FC = () => {
       details: isOneStmtToMultipleTitles
         ? `Conciliação 1xN: 1 extrato "${selectedStmts[0]?.description}" [${formatBRL(totalStmtsAmount)}] liquidou ${selectedTitles.length} despesas/receitas [${formatBRL(totalTitlesAmount)}].`
         : isMultipleStmtsToOneTitle
-          ? `Conciliação Nx1: ${selectedStmts.length} extratos [${formatBRL(totalStmtsAmount)}] liquidaram a despesa #${selectedTitles[0]?.titleNumber} [${formatBRL(totalTitlesAmount)}].`
+          ? `Conciliação Nx1: ${selectedStmts.length} extratos [${formatBRL(totalStmtsAmount)}] liquidaram o lançamento #${selectedTitles[0]?.titleNumber} [${formatBRL(totalTitlesAmount)}].`
           : `Conciliação em Lote: ${selectedStmts.length} extrato(s) [${formatBRL(totalStmtsAmount)}] cruzados com ${selectedTitles.length} título(s) [${formatBRL(totalTitlesAmount)}].`
     });
 
@@ -1233,7 +1245,7 @@ export const ReconciliationView: React.FC = () => {
     if (isOneStmtToMultipleTitles) {
       setSuccessMsg(`✓ Sucesso! O pagamento do extrato de ${formatBRL(totalStmtsAmount)} foi conciliado com sucesso e liquidou ${selectedTitles.length} despesas/receitas no ERP!`);
     } else if (isMultipleStmtsToOneTitle) {
-      setSuccessMsg(`✓ Sucesso! ${selectedStmts.length} pagamentos do extrato totalizando ${formatBRL(totalStmtsAmount)} foram conciliados com a despesa #${selectedTitles[0].titleNumber}!`);
+      setSuccessMsg(`✓ Sucesso! ${selectedStmts.length} pagamentos do extrato totalizando ${formatBRL(totalStmtsAmount)} foram conciliados com o lançamento "${selectedTitles[0].description}" (uma baixa para cada pagamento, na data de cada um).`);
     } else {
       setSuccessMsg(`✓ Conciliação em lote concluída com sucesso! ${selectedStmts.length} extrato(s) vinculados a ${selectedTitles.length} título(s) (${settledCount} baixados no ERP).`);
     }
@@ -1338,6 +1350,12 @@ export const ReconciliationView: React.FC = () => {
       setSelectedStmtIds([]);
       setSelectedTitleIds([]);
       setRefreshKey(k => k + 1);
+      return;
+    }
+
+    // Vários pagamentos do extrato para UM título com soma até o saldo: concilia direto (parcial se faltar)
+    if (isPartialNx1) {
+      executeMultiBatchReconcile();
       return;
     }
 
@@ -1799,6 +1817,16 @@ export const ReconciliationView: React.FC = () => {
     // CASO 1: CONCILIAÇÃO EM LOTE / MULTI-SELEÇÃO (ex: 1 pagamento para 2 títulos)
     // =========================================================================
     if (isMultiSelection) {
+      // Vários pagamentos do extrato para UM título: pode conciliar mesmo que a soma seja menor que o título
+      // (ex.: 2 Pix de R$ 200 de um honorário de R$ 600) — o título fica com baixa parcial e o restante em aberto.
+      if (selectedStmts.length > 1 && selectedTitles.length === 1) {
+        const t = selectedTitles[0];
+        const bal = t.balancePrincipal > 0 ? t.balancePrincipal : t.originalAmount;
+        if (totalStmtsAmount <= bal + 0.005) {
+          executeMultiBatchReconcile();
+          return;
+        }
+      }
       if (!isMultiExact) {
         handleOpenReconcileModal(selectedStmts[0], selectedTitles[0]);
         setErrorMsg(`A conciliação em lote com valores divergentes está bloqueada (${formatBRL(Math.abs(multiDifference))}). Na janela aberta, ajuste os valores para bater 100% antes de confirmar.`);
@@ -3718,15 +3746,15 @@ export const ReconciliationView: React.FC = () => {
                           {match && isExpanded && (
                             <div className="mt-2.5 p-2.5 rounded-xl bg-white/90 dark:bg-black/50 border border-slate-200 dark:border-[#26262b] text-[11px] space-y-1.5">
                               <div className="flex items-center justify-between text-slate-700 dark:text-slate-200">
-                                <span>• Valor ({match.breakdown.amountScore}/50 pts):</span>
+                                <span>• Valor ({match.breakdown.amountScore}/60 pts):</span>
                                 <span className="font-semibold">{match.breakdown.amountSummary}</span>
                               </div>
                               <div className="flex items-center justify-between text-slate-700 dark:text-slate-200">
-                                <span>• Data ({match.breakdown.dateScore}/30 pts):</span>
+                                <span>• Data ({match.breakdown.dateScore}/15 pts):</span>
                                 <span className="font-semibold">{match.breakdown.dateSummary}</span>
                               </div>
                               <div className="flex items-center justify-between text-slate-700 dark:text-slate-200">
-                                <span>• Descrição / Favorecido ({match.breakdown.descriptionScore}/20 pts):</span>
+                                <span>• Descrição / Favorecido ({match.breakdown.descriptionScore}/25 pts):</span>
                                 <span className="font-semibold">{match.breakdown.descriptionSummary}</span>
                               </div>
                             </div>
@@ -4510,6 +4538,11 @@ export const ReconciliationView: React.FC = () => {
                 <>
                   <Check className="w-3.5 h-3.5 stroke-[3]" />
                   <span>Confirmar Conciliação</span>
+                </>
+              ) : isPartialNx1 ? (
+                <>
+                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                  <span>Conciliar (faltam {formatBRL(Math.abs(multiDifference))})</span>
                 </>
               ) : (
                 <>

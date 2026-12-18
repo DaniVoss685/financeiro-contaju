@@ -396,15 +396,15 @@ export const ReconciliationDiagnosticsModal: React.FC<ReconciliationDiagnosticsM
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                             <div className="p-2.5 rounded-lg bg-white dark:bg-[#17171b] border border-slate-200 dark:border-[#26262b]">
                               <div className="flex justify-between items-center text-[11px] font-bold">
-                                <span>Valor ({log.breakdown.amountScore}/50)</span>
-                                <span className={log.breakdown.amountScore >= 40 ? 'text-emerald-600' : 'text-amber-600'}>
-                                  {Math.round((log.breakdown.amountScore / 50) * 100)}%
+                                <span>Valor ({log.breakdown.amountScore}/60)</span>
+                                <span className={log.breakdown.amountScore >= 46 ? 'text-emerald-600' : 'text-amber-600'}>
+                                  {Math.round((log.breakdown.amountScore / 60) * 100)}%
                                 </span>
                               </div>
                               <div className="w-full bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full overflow-hidden mt-1.5">
                                 <div 
                                   className="bg-emerald-500 h-full rounded-full transition-all" 
-                                  style={{ width: `${(log.breakdown.amountScore / 50) * 100}%` }}
+                                  style={{ width: `${(log.breakdown.amountScore / 60) * 100}%` }}
                                 />
                               </div>
                               <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 truncate">
@@ -414,15 +414,15 @@ export const ReconciliationDiagnosticsModal: React.FC<ReconciliationDiagnosticsM
 
                             <div className="p-2.5 rounded-lg bg-white dark:bg-[#17171b] border border-slate-200 dark:border-[#26262b]">
                               <div className="flex justify-between items-center text-[11px] font-bold">
-                                <span>Data ({log.breakdown.dateScore}/30)</span>
-                                <span className={log.breakdown.dateScore >= 20 ? 'text-emerald-600' : 'text-amber-600'}>
-                                  {Math.round((log.breakdown.dateScore / 30) * 100)}%
+                                <span>Data ({log.breakdown.dateScore}/15)</span>
+                                <span className={log.breakdown.dateScore >= 12 ? 'text-emerald-600' : 'text-amber-600'}>
+                                  {Math.round((log.breakdown.dateScore / 15) * 100)}%
                                 </span>
                               </div>
                               <div className="w-full bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full overflow-hidden mt-1.5">
                                 <div 
                                   className="bg-amber-500 h-full rounded-full transition-all" 
-                                  style={{ width: `${(log.breakdown.dateScore / 30) * 100}%` }}
+                                  style={{ width: `${(log.breakdown.dateScore / 15) * 100}%` }}
                                 />
                               </div>
                               <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 truncate">
@@ -432,15 +432,15 @@ export const ReconciliationDiagnosticsModal: React.FC<ReconciliationDiagnosticsM
 
                             <div className="p-2.5 rounded-lg bg-white dark:bg-[#17171b] border border-slate-200 dark:border-[#26262b]">
                               <div className="flex justify-between items-center text-[11px] font-bold">
-                                <span>Descrição ({log.breakdown.descriptionScore}/20)</span>
+                                <span>Descrição ({log.breakdown.descriptionScore}/25)</span>
                                 <span className={log.breakdown.descriptionScore >= 10 ? 'text-emerald-600' : 'text-slate-400'}>
-                                  {Math.round((log.breakdown.descriptionScore / 20) * 100)}%
+                                  {Math.round((log.breakdown.descriptionScore / 25) * 100)}%
                                 </span>
                               </div>
                               <div className="w-full bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full overflow-hidden mt-1.5">
                                 <div 
                                   className="bg-amber-500 h-full rounded-full transition-all" 
-                                  style={{ width: `${(log.breakdown.descriptionScore / 20) * 100}%` }}
+                                  style={{ width: `${(log.breakdown.descriptionScore / 25) * 100}%` }}
                                 />
                               </div>
                               <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 truncate">
