@@ -113,7 +113,11 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
       const isExact = Math.abs(stmtAbs - titleBal) < 0.005;
       setIsManualEditOpen(!isExact);
     }
-  }, [isOpen, singleStmt, singleTitle, initialPartialMode]);
+    // Só zera quando abre ou quando muda o PAR (extrato/título). Antes dependia do objeto: qualquer atualização da
+    // tela de trás (dado chegando da nuvem, outra gravação) criava objetos novos e apagava o motivo escolhido
+    // (juros, desconto, parcial) no meio da conciliação.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, singleStmt?.id, singleTitle?.id, initialPartialMode]);
 
   // Tecla Escape para fechar
   useEffect(() => {
