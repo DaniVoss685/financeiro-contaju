@@ -444,6 +444,20 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
     return ids;
   }, [periodTitles]);
 
+  // Onde e quando cada lançamento foi pago/recebido (baixas válidas)
+  const paidInfo = useMemo(() => {
+    const map = new Map<string, { date: string; banks: Set<string> }>();
+    storage.getSettlements().forEach(st => {
+      if (st.isReversed) return;
+      const cur = map.get(st.titleId) || { date: '', banks: new Set<string>() };
+      if ((st.settlementDate || '') > cur.date) cur.date = st.settlementDate;
+      if (st.bankAccountId) cur.banks.add(st.bankAccountId);
+      map.set(st.titleId, cur);
+    });
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [periodTitles]);
+
   const filteredTitles = useMemo(() => {
     try {
       return periodTitles.filter(t => {
@@ -497,7 +511,7 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
         }
 
         // Bank account filter
-        if (bankFilter !== 'ALL' && t.expectedBankAccountId !== bankFilter) {
+        if (bankFilter !== 'ALL' && !((paidInfo.get(t.id)?.banks.size ? paidInfo.get(t.id)!.banks.has(bankFilter) : t.expectedBankAccountId === bankFilter))) {
           return false;
         }
 
@@ -538,7 +552,7 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
       console.error('Erro ao filtrar títulos:', err);
       return [];
     }
-  }, [periodTitles, dupOnly, dupIds, minAmount, maxAmount, searchTerm, categoryFilter, counterpartyFilter, bankFilter, quickDateFilter, statusFilter, today, weekRange, counterparties, chartAccounts]);
+  }, [periodTitles, dupOnly, dupIds, minAmount, maxAmount, searchTerm, categoryFilter, counterpartyFilter, bankFilter, paidInfo, quickDateFilter, statusFilter, today, weekRange, counterparties, chartAccounts]);
 
   // Sorting
   const sortedTitles = useMemo(() => {
@@ -858,7 +872,7 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
 
   // Export handlers
   const handleExportExcel = () => {
-    const headers = ['Título', 'Cliente', 'Descrição', 'Competência', 'Emissão', 'Vencimento', 'Previsão Caixa', 'Valor Original', 'Principal Baixado', 'Saldo Atual', 'Situação'];
+    const headers = ['Título', 'Cliente', 'Descrição', 'Competência', 'Emissão', 'Vencimento', 'Data do recebimento', 'Valor Original', 'Principal Baixado', 'Saldo Atual', 'Situação'];
     const rows = filteredTitles.map(t => {
       const client = counterparties.find(c => c.id === t.counterpartyId);
       return [
@@ -868,7 +882,7 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
         t.competence,
         t.issueDate,
         t.dueDate,
-        t.expectedCashDate || t.dueDate,
+        paidInfo.get(t.id)?.date || '',
         t.originalAmount,
         t.settledPrincipal,
         t.balancePrincipal,
@@ -879,7 +893,7 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
   };
 
   const handleExportCSV = () => {
-    const headers = ['Título', 'Cliente', 'Descrição', 'Competência', 'Emissão', 'Vencimento', 'Previsão Caixa', 'Valor Original', 'Saldo Atual', 'Situação'];
+    const headers = ['Título', 'Cliente', 'Descrição', 'Competência', 'Emissão', 'Vencimento', 'Data do recebimento', 'Valor Original', 'Saldo Atual', 'Situação'];
     const rows = filteredTitles.map(t => {
       const client = counterparties.find(c => c.id === t.counterpartyId);
       return [
@@ -889,7 +903,7 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
         t.competence,
         t.issueDate,
         t.dueDate,
-        t.expectedCashDate || t.dueDate,
+        paidInfo.get(t.id)?.date || '',
         t.originalAmount,
         t.balancePrincipal,
         t.settlementState
@@ -901,7 +915,7 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
   const handleExportSelectedExcel = () => {
     if (selectedIds.length === 0) return;
     const targetTitles = titles.filter(t => selectedIds.includes(t.id));
-    const headers = ['Título', 'Cliente', 'Descrição', 'Competência', 'Emissão', 'Vencimento', 'Previsão Caixa', 'Valor Original', 'Principal Baixado', 'Saldo Atual', 'Situação'];
+    const headers = ['Título', 'Cliente', 'Descrição', 'Competência', 'Emissão', 'Vencimento', 'Data do recebimento', 'Valor Original', 'Principal Baixado', 'Saldo Atual', 'Situação'];
     const rows = targetTitles.map(t => {
       const client = counterparties.find(c => c.id === t.counterpartyId);
       return [
@@ -911,7 +925,7 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
         t.competence,
         t.issueDate,
         t.dueDate,
-        t.expectedCashDate || t.dueDate,
+        paidInfo.get(t.id)?.date || '',
         t.originalAmount,
         t.settledPrincipal,
         t.balancePrincipal,
@@ -1220,7 +1234,7 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
           </div>
 
           <div className="adv-only">
-            <FieldLabel>Conta bancária prevista</FieldLabel>
+            <FieldLabel>Conta bancária</FieldLabel>
             <PremiumSelect
               value={bankFilter}
               onChange={e => setBankFilter(e.target.value)}
@@ -1774,9 +1788,9 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
                       </div>
 
                       <div>
-                        <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 block uppercase tracking-wider">Previsão Caixa</span>
+                        <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 block uppercase tracking-wider">Recebido em</span>
                         <span className="text-slate-700 dark:text-slate-300 font-medium block">
-                          {formatDateBR(t.expectedCashDate || t.dueDate)}
+                          {paidInfo.get(t.id)?.date ? formatDateBR(paidInfo.get(t.id)!.date) : '—'}
                         </span>
                       </div>
 
@@ -2129,20 +2143,9 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
                   </div>
                 </th>
 
-                {/* Sortable Column: Previsão Caixa (Adaptativo: visível em telas 2K/Grandes) */}
-                <th 
-                  onClick={() => handleSort('expectedCashDate')}
-                  className="adv-only hidden 2xl:table-cell py-3 px-4 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 select-none transition-colors"
-                  title="Clique para ordenar por previsão de caixa"
-                >
-                  <div className="flex items-center gap-1">
-                    <span>Previsão Caixa</span>
-                    {sortField === 'expectedCashDate' ? (
-                      sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-amber-500" /> : <ArrowDown className="w-3.5 h-3.5 text-amber-500" />
-                    ) : (
-                      <ArrowUpDown className="w-3 h-3 text-slate-400" />
-                    )}
-                  </div>
+                {/* Data em que foi recebimento (substitui a antiga Previsão Caixa) */}
+                <th className="hidden lg:table-cell py-3 px-4 select-none" title="Dia em que foi recebido">
+                  <span>Recebimento</span>
                 </th>
 
                 {/* Sortable Column: Valor Original */}
@@ -2342,8 +2345,8 @@ export const ReceivablesView: React.FC<ReceivablesViewProps> = ({ onOpenNewTitle
                         {formatDateBR(t.dueDate)}
                       </td>
 
-                      <td className="adv-only hidden 2xl:table-cell py-3 px-4 text-slate-600">
-                        {formatDateBR(t.expectedCashDate || t.dueDate)}
+                      <td className="hidden lg:table-cell py-3 px-4 text-slate-700 dark:text-slate-300 font-medium">
+                        {paidInfo.get(t.id)?.date ? formatDateBR(paidInfo.get(t.id)!.date) : <span className="text-slate-400">—</span>}
                       </td>
 
                       <td className="py-3 px-4 text-right text-slate-700 font-medium">
