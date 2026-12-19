@@ -3047,7 +3047,8 @@ export const ReconciliationView: React.FC = () => {
                     {label}
                   </button>
                 ))}
-                <select
+                <PremiumSelect
+                  sheetTitle="Ordenar o extrato"
                   value={stmtSort}
                   onChange={e => setStmtSort(e.target.value as typeof stmtSort)}
                   className="ml-auto px-2 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-[#26262b] bg-white dark:bg-[#1b1b20] text-slate-700 dark:text-slate-200 cursor-pointer focus:ring-2 focus:ring-amber-500/30"
@@ -3060,7 +3061,7 @@ export const ReconciliationView: React.FC = () => {
                   <option value="ALPHA_DESC">Descrição: Z a A</option>
                   <option value="AMOUNT_DESC">Valor: maior primeiro</option>
                   <option value="AMOUNT_ASC">Valor: menor primeiro</option>
-                </select>
+                </PremiumSelect>
               </div>
 
               {stmtPeriodMode !== 'ALL' && (
@@ -3077,8 +3078,7 @@ export const ReconciliationView: React.FC = () => {
                     </button>
                   </div>
                   <div className="flex items-center gap-1">
-                    <input
-                      type="date"
+                    <DateField
                       value={stmtAnchorDate}
                       onChange={e => e.target.value && setStmtAnchorDate(e.target.value)}
                       className="px-1.5 py-0.5 text-[10px] rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 w-[130px] dark:[color-scheme:dark]"
