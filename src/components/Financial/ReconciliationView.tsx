@@ -67,6 +67,32 @@ import { DateField } from '../Common/DateField';
 import { Card, PageToolbar, Button, StatCard, FieldLabel, MoreMenu } from '../Common/ui';
 import { TSparkles, TCoins, THourglass, TCheck } from '../Common/tileIcons';
 
+const toIsoLocal = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** Faixa de datas (AAAA-MM-DD, inclusiva) do período escolhido no extrato. Semana = segunda a domingo. */
+export const getStmtPeriodRange = (mode: 'ALL' | 'MONTH' | 'WEEK' | 'DAY', anchor: string): { start: string; end: string } | null => {
+  if (mode === 'ALL' || !anchor) return null;
+  const [y, m, d] = anchor.split('-').map(Number);
+  if (mode === 'DAY') return { start: anchor, end: anchor };
+  if (mode === 'MONTH') return { start: toIsoLocal(new Date(y, m - 1, 1)), end: toIsoLocal(new Date(y, m, 0)) };
+  const base = new Date(y, m - 1, d);
+  const offset = (base.getDay() + 6) % 7; // segunda = 0
+  const start = new Date(y, m - 1, d - offset);
+  const end = new Date(y, m - 1, d - offset + 6);
+  return { start: toIsoLocal(start), end: toIsoLocal(end) };
+};
+
+const MESES_PT = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const fmtBr = (iso: string) => iso.split('-').reverse().join('/');
+const stmtPeriodLabel = (mode: 'ALL' | 'MONTH' | 'WEEK' | 'DAY', anchor: string) => {
+  const r = getStmtPeriodRange(mode, anchor);
+  if (!r) return 'Todos os períodos';
+  if (mode === 'MONTH') { const [y, m] = anchor.split('-').map(Number); return `${MESES_PT[m - 1]} de ${y}`; }
+  if (mode === 'DAY') return fmtBr(r.start);
+  return `${fmtBr(r.start).slice(0, 5)} a ${fmtBr(r.end)}`;
+};
+
 export const ReconciliationView: React.FC = () => {
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -112,6 +138,13 @@ export const ReconciliationView: React.FC = () => {
   const [statementFilter, setStatementFilter] = useState<'ALL' | 'PENDENTE' | 'SUGESTAO' | 'CONCILIADO'>('PENDENTE');
   const [searchStmt, setSearchStmt] = useState('');
   const deferredSearchStmt = useDeferredValue(searchStmt);
+  // Filtros do extrato: período (todos / mês / semana / dia) e ordenação
+  const [stmtPeriodMode, setStmtPeriodMode] = useState<'ALL' | 'MONTH' | 'WEEK' | 'DAY'>('ALL');
+  const [stmtAnchorDate, setStmtAnchorDate] = useState<string>(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const [stmtSort, setStmtSort] = useState<'DATE_DESC' | 'DATE_ASC' | 'ALPHA_ASC' | 'ALPHA_DESC' | 'AMOUNT_DESC' | 'AMOUNT_ASC'>('DATE_DESC');
   const [searchTitle, setSearchTitle] = useState('');
   const deferredSearchTitle = useDeferredValue(searchTitle);
   const [toleranceThreshold, setToleranceThreshold] = useState<number>(75); // % de similaridade mínima (default 75% - Forte)
@@ -441,10 +474,16 @@ export const ReconciliationView: React.FC = () => {
     return statements.filter(s => s && s.bankAccountId === selectedAccountId);
   }, [statements, selectedAccountId]);
 
+  const stmtPeriodRange = useMemo(() => getStmtPeriodRange(stmtPeriodMode, stmtAnchorDate), [stmtPeriodMode, stmtAnchorDate]);
+
   const filteredStatements = useMemo(() => {
-    return accountStatements.filter(s => {
+    const list = accountStatements.filter(s => {
       if (!s) return false;
       if (statementFilter !== 'ALL' && s.reconciliationStatus !== statementFilter) return false;
+      if (stmtPeriodRange) {
+        const d = String(s.date || '').slice(0, 10);
+        if (d < stmtPeriodRange.start || d > stmtPeriodRange.end) return false;
+      }
       if (deferredSearchStmt) {
         const q = normalizeForSearch(deferredSearchStmt);
         const match = normalizeForSearch(s.description || '').includes(q) || 
@@ -453,7 +492,30 @@ export const ReconciliationView: React.FC = () => {
       }
       return true;
     });
-  }, [accountStatements, statementFilter, deferredSearchStmt]);
+    const amt = (x: any) => Math.abs(Number(x.amount) || 0);
+    const dt = (x: any) => String(x.date || '');
+    const desc = (x: any) => String(x.description || '');
+    list.sort((a, b) => {
+      switch (stmtSort) {
+        case 'DATE_ASC': return dt(a).localeCompare(dt(b)) || desc(a).localeCompare(desc(b), 'pt-BR');
+        case 'ALPHA_ASC': return desc(a).localeCompare(desc(b), 'pt-BR', { sensitivity: 'base' }) || dt(b).localeCompare(dt(a));
+        case 'ALPHA_DESC': return desc(b).localeCompare(desc(a), 'pt-BR', { sensitivity: 'base' }) || dt(b).localeCompare(dt(a));
+        case 'AMOUNT_DESC': return amt(b) - amt(a) || dt(b).localeCompare(dt(a));
+        case 'AMOUNT_ASC': return amt(a) - amt(b) || dt(b).localeCompare(dt(a));
+        default: return dt(b).localeCompare(dt(a)) || desc(a).localeCompare(desc(b), 'pt-BR');
+      }
+    });
+    return list;
+  }, [accountStatements, statementFilter, deferredSearchStmt, stmtPeriodRange, stmtSort]);
+
+  const shiftStmtPeriod = (dir: 1 | -1) => {
+    const [y, m, d] = stmtAnchorDate.split('-').map(Number);
+    const base = new Date(y, m - 1, d);
+    if (stmtPeriodMode === 'MONTH') base.setMonth(base.getMonth() + dir, 1);
+    else if (stmtPeriodMode === 'WEEK') base.setDate(base.getDate() + 7 * dir);
+    else base.setDate(base.getDate() + dir);
+    setStmtAnchorDate(toIsoLocal(base));
+  };
 
   const selectedStmtId = selectedStmtIds[0] || null;
   const selectedTitleId = selectedTitleIds[0] || null;
@@ -2966,6 +3028,81 @@ export const ReconciliationView: React.FC = () => {
                 onChange={e => setSearchStmt(e.target.value)}
                 className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-[#26262b] bg-white dark:bg-[#1b1b20] text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
               />
+            </div>
+
+            {/* Período e ordenação do extrato */}
+            <div className="mt-2.5 space-y-2">
+              <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                {([['ALL', 'Todos'], ['MONTH', 'Mês'], ['WEEK', 'Semana'], ['DAY', 'Dia']] as const).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setStmtPeriodMode(mode)}
+                    className={`px-2.5 py-1 rounded-lg font-semibold transition-colors cursor-pointer ${
+                      stmtPeriodMode === mode
+                        ? 'bg-amber-500 text-black'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <select
+                  value={stmtSort}
+                  onChange={e => setStmtSort(e.target.value as typeof stmtSort)}
+                  className="ml-auto px-2 py-1 text-[11px] rounded-lg border border-slate-200 dark:border-[#26262b] bg-white dark:bg-[#1b1b20] text-slate-700 dark:text-slate-200 cursor-pointer focus:ring-2 focus:ring-amber-500/30"
+                  title="Ordenar o extrato"
+                  aria-label="Ordenar o extrato"
+                >
+                  <option value="DATE_DESC">Data: mais recente</option>
+                  <option value="DATE_ASC">Data: mais antiga</option>
+                  <option value="ALPHA_ASC">Descrição: A a Z</option>
+                  <option value="ALPHA_DESC">Descrição: Z a A</option>
+                  <option value="AMOUNT_DESC">Valor: maior primeiro</option>
+                  <option value="AMOUNT_ASC">Valor: menor primeiro</option>
+                </select>
+              </div>
+
+              {stmtPeriodMode !== 'ALL' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-1.5 rounded-xl bg-slate-50 dark:bg-[#131316]/80 border border-slate-200/80 dark:border-[#26262b] text-xs">
+                  <div className="flex items-center gap-1">
+                    <button type="button" onClick={() => shiftStmtPeriod(-1)} className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer" title="Período anterior">
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <span className="font-bold text-slate-800 dark:text-slate-100 px-1 select-none text-[11px] sm:text-xs">
+                      {stmtPeriodLabel(stmtPeriodMode, stmtAnchorDate)}
+                    </span>
+                    <button type="button" onClick={() => shiftStmtPeriod(1)} className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer" title="Próximo período">
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="date"
+                      value={stmtAnchorDate}
+                      onChange={e => e.target.value && setStmtAnchorDate(e.target.value)}
+                      className="px-1.5 py-0.5 text-[10px] rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 w-[130px] dark:[color-scheme:dark]"
+                      title="Ir para uma data"
+                      aria-label="Ir para uma data"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setStmtAnchorDate(toIsoLocal(new Date()))}
+                      className="px-2 py-0.5 text-[10px] font-bold rounded-md bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 cursor-pointer"
+                    >
+                      Hoje
+                    </button>
+                  </div>
+                </div>
+              )}
+              {stmtPeriodRange && (() => {
+                const fora = accountStatements.filter(s => s && s.reconciliationStatus === 'PENDENTE' && (String(s.date).slice(0, 10) < stmtPeriodRange.start || String(s.date).slice(0, 10) > stmtPeriodRange.end)).length;
+                return fora > 0 ? (
+                  <button type="button" onClick={() => setStmtPeriodMode('ALL')} className="text-[10.5px] text-amber-700 dark:text-amber-400 hover:underline cursor-pointer">
+                    {fora} {fora === 1 ? 'pendente fora deste período' : 'pendentes fora deste período'} — ver todos
+                  </button>
+                ) : null;
+              })()}
             </div>
           </div>
 
