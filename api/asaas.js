@@ -15,6 +15,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { PDFDocument } from 'pdf-lib';
+import { decifrar } from './_nfse/cert.js';
 import { asaas, baseDoAmbiente, GatewayError, hojeBrasil, somarDias } from './_asaas/gateway.js';
 import {
   ApiError, abrirContexto, agruparDuplicados, carregarConfig, chaveDuplicidade, cifrarChave, COLUNAS_TITULO, MOTIVO_DUPLICADO,
@@ -75,6 +76,17 @@ const linkWebhook = (req, orgId) => {
 };
 const sha = v => createHash('sha256').update(String(v)).digest('hex');
 
+/** Quem é o dono da chave (nome e e-mail da conta no Asaas). Devolve null se o Asaas não responder. */
+async function infoConta(cx) {
+  try {
+    const c = await asaas(cx, '/myAccount/commercialInfo');
+    return { nome: c.name || c.companyName || null, email: c.email || null, doc: String(c.cpfCnpj || '').replace(/\D/g, '') };
+  } catch {
+    return null;
+  }
+}
+const ESTADOS_ABERTOS = ['PENDING', 'AWAITING_RISK_ANALYSIS', 'OVERDUE', 'CONFIRMED'];
+
 // ------------------------------------------------------------------------------
 async function acaoStatus({ admin, ctx, orgId, req }) {
   const config = await carregarConfig(admin, orgId).catch(e => {
@@ -115,6 +127,8 @@ async function acaoSalvarConfig({ admin, env, ctx, orgId, body }) {
   const juros = c.jurosMensalPercentual === undefined ? (atual?.juros_mensal_percentual ?? null) : pct(c.jurosMensalPercentual, 'Juros');
 
   const chaveNova = String(c.chave || '').trim();
+  let novaConta = null;
+  let contaTrocada = false;
   const trocouAmbiente = atual && atual.ambiente !== ambiente;
   if (ambiente === 'producao' && (!atual || atual.ambiente !== 'producao') && c.confirmarProducao !== true) {
     erro('Confirme que quer usar o Asaas de verdade (produção). Boletos e Pix passam a valer.', 'CONFIRMAR_PRODUCAO');
@@ -122,15 +136,42 @@ async function acaoSalvarConfig({ admin, env, ctx, orgId, body }) {
   if (trocouAmbiente && !chaveNova) erro('Ao trocar o ambiente, informe também a chave correspondente (a de testes só funciona em testes).', 'CHAVE_DO_AMBIENTE');
 
   if (chaveNova) {
-    if (chaveNova.length < 20 || /\s/.test(chaveNova)) erro('A chave do Asaas parece incompleta. Copie de novo em Integrações do Asaas.');
+    if (!/^\$a/.test(chaveNova) || chaveNova.length < 20 || /\s/.test(chaveNova)) {
+      erro('Isso não parece uma chave do Asaas (ela começa com $aact_). Copie de novo em Integrações > Chave de API do Asaas.', 'CHAVE_INVALIDA');
+    }
     try {
       await asaas({ base: baseDoAmbiente(ambiente), chave: chaveNova }, '/finance/balance');
     } catch (e) {
       if (e instanceof GatewayError && e.recusado) erro(`O Asaas não aceitou esta chave no ambiente de ${ambiente === 'producao' ? 'produção' : 'testes'}. Confira se a chave é deste ambiente.`, 'CHAVE_INVALIDA');
       throw e;
     }
+    // A chave nova é de OUTRA conta do Asaas? (ex.: criou uma conta nova). Os clientes e cobranças guardados são da conta antiga.
+    novaConta = await infoConta({ base: baseDoAmbiente(ambiente), chave: chaveNova });
+    const { data: anterior } = await admin.from('contaju_asaas_credentials').select('api_key_cifrada').eq('org_id', orgId).maybeSingle();
+    if (anterior && novaConta) {
+      let antiga = null;
+      try {
+        antiga = await infoConta({ base: baseDoAmbiente(atual?.ambiente || 'sandbox'), chave: decifrar(anterior.api_key_cifrada, env.segredo).toString('utf8') });
+      } catch {
+        antiga = null;
+      }
+      contaTrocada = !antiga || antiga.doc !== novaConta.doc || antiga.email !== novaConta.email;
+    }
+    if (contaTrocada) {
+      const { data: abertas } = await admin.from('contaju_asaas_charges').select('id').eq('org_id', orgId).in('status', ESTADOS_ABERTOS);
+      if (ambiente === 'producao' && (abertas || []).length > 0) {
+        erro('Esta chave é de outra conta do Asaas e ainda há cobranças em aberto na conta atual. Em produção, resolva ou cancele essas cobranças antes de trocar de conta.', 'TROCA_DE_CONTA_COM_COBRANCAS');
+      }
+    }
     const { error } = await admin.from('contaju_asaas_credentials').upsert({ org_id: orgId, api_key_cifrada: cifrarChave(chaveNova, env.segredo), created_by: ctx.usuario.id, updated_at: new Date().toISOString() }, { onConflict: 'org_id' });
     if (error) throw new ApiError(500, 'Não foi possível guardar a chave do Asaas.');
+    if (contaTrocada) {
+      // Conta nova: o cache de clientes e as cobranças abertas eram da conta antiga (em testes, são só dados de teste)
+      await admin.from('contaju_asaas_customers').delete().eq('org_id', orgId);
+      for (const st of ESTADOS_ABERTOS) {
+        await admin.from('contaju_asaas_charges').update({ status: 'DELETED', updated_at: new Date().toISOString() }).eq('org_id', orgId).eq('status', st);
+      }
+    }
   }
   const { data: temChave } = await admin.from('contaju_asaas_credentials').select('org_id').eq('org_id', orgId).maybeSingle();
 
@@ -158,16 +199,22 @@ async function acaoSalvarConfig({ admin, env, ctx, orgId, body }) {
     notificar_cliente: (c.notificarCliente ?? atual?.notificar_cliente ?? false) === true, multa_percentual: multa, juros_mensal_percentual: juros,
     updated_by: ctx.usuario.id, updated_at: new Date().toISOString()
   };
+  // Conta nova do Asaas: o aviso automático (webhook) da conta antiga não vale; precisa ativar de novo
+  if (contaTrocada) {
+    linha.webhook_token_hash = null;
+    linha.webhook_ativado_em = null;
+  }
   const { error } = await admin.from('contaju_asaas_config').upsert(linha, { onConflict: 'org_id' });
   if (error) throw new ApiError(500, 'Não foi possível salvar a configuração.');
-  return { ok: true };
+  return { ok: true, contaTrocada, conta: novaConta ? { nome: novaConta.nome, email: novaConta.email } : null };
 }
 
 async function acaoTestar({ admin, env, ctx, orgId }) {
   await exigirGestor(admin, ctx, orgId);
   const cx = await abrirContexto(admin, orgId, env.segredo, { exigirAtivo: false });
   await asaas(cx, '/finance/balance');
-  return { ok: true, ambiente: cx.config.ambiente };
+  const conta = await infoConta(cx);
+  return { ok: true, ambiente: cx.config.ambiente, conta: conta ? { nome: conta.nome, email: conta.email } : null };
 }
 
 async function acaoAtivarAvisos({ admin, env, ctx, orgId, req, body }) {

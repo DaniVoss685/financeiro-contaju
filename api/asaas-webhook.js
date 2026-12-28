@@ -41,7 +41,7 @@ export default async function handler(req, res) {
   if (!recebido) return res.status(401).json({ ok: false, error: 'unauthorized' });
 
   const admin = createClient(url, service, { auth: { persistSession: false, autoRefreshToken: false } });
-  const { data: config, error: erroConfig } = await admin.from('contaju_asaas_config').select('ativo, webhook_token_hash, importar_assinaturas_crm').eq('org_id', orgId).maybeSingle();
+  const { data: config, error: erroConfig } = await admin.from('contaju_asaas_config').select('ativo, ambiente, webhook_token_hash, importar_assinaturas_crm').eq('org_id', orgId).maybeSingle();
   if (erroConfig) return res.status(500).json({ ok: false, error: 'processing_failed' });
   // Empresa desconhecida e segredo errado dão a mesma resposta (não revela quais empresas existem)
   if (!config || !config.webhook_token_hash || !iguais(createHash('sha256').update(recebido).digest('hex'), config.webhook_token_hash)) {
@@ -55,9 +55,13 @@ export default async function handler(req, res) {
   if (JSON.stringify(evento).length > 200_000) return res.status(413).json({ ok: false, error: 'payload_too_large' });
   if (!config.ativo || !evento.payment || typeof evento.payment.id !== 'string') return res.status(200).json({ ok: true, status: 'ignored' });
 
+  const p = evento.payment;
+  // Em ambiente de TESTES o pagamento do CRM Varejo é dinheiro de teste: nunca vira receita nos livros reais.
+  if (config.ambiente !== 'producao' && String(p.description || '').startsWith(PREFIXO_CRM)) {
+    return res.status(200).json({ ok: true, status: 'ignored' });
+  }
   // Assinatura do CRM Varejo paga: busca o nome/CPF do cliente no Asaas para lançar a receita
   let cliente = null;
-  const p = evento.payment;
   if (config.importar_assinaturas_crm && evento.event === 'PAYMENT_RECEIVED' && String(p.description || '').startsWith(PREFIXO_CRM) && typeof p.customer === 'string') {
     try {
       const cx = await abrirContexto(admin, orgId, segredoDeCifra());

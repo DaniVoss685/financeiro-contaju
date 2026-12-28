@@ -409,7 +409,7 @@ function AppContent() {
       case 'CONCILIACAO':
         return <ReconciliationView />;
       case 'COBRANCAS':
-        return <CobrancasView />;
+        return <CobrancasView onNavigate={(tela: NavigationScreen) => handleNavigate(tela)} />;
 
       // Management & Reports
       case 'DRE':

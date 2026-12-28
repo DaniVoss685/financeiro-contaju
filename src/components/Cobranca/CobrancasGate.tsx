@@ -2,7 +2,7 @@ import React, { lazy, Suspense } from 'react';
 import { Wrench } from 'lucide-react';
 
 /** Enquanto a cobrança por boleto e Pix não estiver pronta, a tela mostra o aviso de finalização. Troque para false para liberar. */
-export const COBRANCAS_EM_FINALIZACAO = true;
+export const COBRANCAS_EM_FINALIZACAO = !import.meta.env.DEV; // no localhost a tela abre para os testes
 
 const CobrancasReal = lazy(() => import('./CobrancasView').then(m => ({ default: m.CobrancasView })));
 

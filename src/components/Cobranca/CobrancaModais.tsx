@@ -141,7 +141,7 @@ export const DetalheCobrancaModal: React.FC<{
 };
 
 /** O que o robô cobraria agora, sem gerar nada. */
-export const PreviaRoboModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+export const PreviaRoboModal: React.FC<{ onClose: () => void; onIrParaLimpeza?: () => void }> = ({ onClose, onIrParaLimpeza }) => {
   const [previa, setPrevia] = useState<AsaasPrevia | null>(null);
   const [erro, setErro] = useState('');
   useEffect(() => {
@@ -171,7 +171,12 @@ export const PreviaRoboModal: React.FC<{ onClose: () => void }> = ({ onClose }) 
           </p>
           {(previa.duplicados ?? 0) > 0 && (
             <Aviso tipo="aviso">
-              <strong>{previa.duplicados} título(s) duplicados não serão cobrados.</strong> São títulos idênticos (mesmo cliente, competência, vencimento e valor), provavelmente de importação repetida. Cobrar todos mandaria 2 ou 3 boletos do mesmo honorário. Use a "Limpeza de duplicidades" em Contas a receber (botão com três pontinhos) e a prévia se atualiza.
+              <strong>{previa.duplicados} título(s) duplicados não serão cobrados.</strong> São títulos idênticos (mesmo cliente, competência, vencimento e valor), provavelmente de importação repetida. Cobrar todos mandaria 2 ou 3 boletos do mesmo honorário. Use a "Limpeza de duplicidades" em Contas a receber e a prévia se atualiza.
+              {onIrParaLimpeza && (
+                <button type="button" onClick={onIrParaLimpeza} className="mt-2 h-9 px-3 rounded-lg border border-current text-xs font-semibold cursor-pointer">
+                  Abrir a limpeza de duplicidades
+                </button>
+              )}
               {previa.amostraDuplicados && previa.amostraDuplicados.length > 0 && (
                 <span className="block mt-1.5 text-xs opacity-90">Exemplos: {[...new Set(previa.amostraDuplicados.map(d => d.cliente || d.titulo))].join('; ')}</span>
               )}

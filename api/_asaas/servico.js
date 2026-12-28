@@ -79,7 +79,8 @@ async function garantirCliente(cx, parte) {
       name: String(parte.name).trim().slice(0, 100),
       cpfCnpj: documento,
       externalReference: `contaju:${orgId}:${parte.id}`.slice(0, 100),
-      notificationDisabled: !cx.config.notificar_cliente
+      // Em TESTES o Asaas também envia e-mail e SMS de verdade: lá o cliente nunca é avisado
+      notificationDisabled: cx.config.ambiente !== 'producao' || !cx.config.notificar_cliente
     };
     if (emailOk(parte.email)) corpo.email = String(parte.email).trim();
     const fone = so(parte.phone);

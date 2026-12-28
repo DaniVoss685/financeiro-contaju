@@ -19,7 +19,7 @@ const ehPago = (c: AsaasCharge) => PAGO.includes(c.status);
 const ehCancelada = (c: AsaasCharge) => ['DELETED', 'REFUNDED'].includes(c.status);
 const atrasada = (c: AsaasCharge) => c.status === 'OVERDUE' || (c.status === 'PENDING' && c.due_date < hoje());
 
-export const CobrancasView: React.FC = () => {
+export const CobrancasView: React.FC<{ onNavigate?: (tela: any) => void }> = ({ onNavigate }) => {
   const [status, setStatus] = useState<AsaasStatusInfo | null>(null);
   const [erroStatus, setErroStatus] = useState('');
   const [cobrancas, setCobrancas] = useState<AsaasCharge[]>([]);
@@ -65,6 +65,39 @@ export const CobrancasView: React.FC = () => {
     const titulos = new Map(storage.getTitles().map(t => [t.id, { numero: t.titleNumber, desc: t.description, cliente: clientes.get(t.counterpartyId) || '' }]));
     return { titulos, clientes };
   }, [cobrancas]);
+  // Títulos idênticos em Contas a receber (importação repetida): não são cobrados até a limpeza
+  const gruposDuplicados = useMemo(() => {
+    try {
+      return storage.findDuplicateTitleCandidates('RECEBER').length;
+    } catch {
+      return 0;
+    }
+  }, [cobrancas]);
+  // Boleto/Pix em aberto cujo título foi excluído (ex.: pela limpeza de duplicidades): o cliente ainda poderia pagar
+  const orfas = useMemo(() => {
+    if (storage.getTitles().length === 0) return []; // dados ainda não carregados: não dá para afirmar
+    return cobrancas.filter(c => ['PENDING', 'OVERDUE'].includes(c.status) && !nomes.titulos.has(c.title_id));
+  }, [cobrancas, nomes]);
+  const [cancelandoOrfa, setCancelandoOrfa] = useState('');
+  const cancelarOrfa = async (c: AsaasCharge) => {
+    setCancelandoOrfa(c.id);
+    try {
+      await asaasApi.cancelar(c.id);
+      await carregar();
+    } catch (e: any) {
+      setResultado({ tipo: 'erro', titulo: 'Não foi possível cancelar', texto: e?.message || 'Tente de novo.' });
+    } finally {
+      setCancelandoOrfa('');
+    }
+  };
+  const irParaLimpeza = () => {
+    try {
+      sessionStorage.setItem('contaju_abrir_limpeza', '1');
+    } catch {
+      /* sem atalho, abre pelo menu */
+    }
+    onNavigate?.('CONTAS_RECEBER');
+  };
   const nomeCliente = (c: AsaasCharge) => nomes.titulos.get(c.title_id)?.cliente || (c.counterparty_id && nomes.clientes.get(c.counterparty_id)) || 'Cliente';
   const numeroTitulo = (c: AsaasCharge) => nomes.titulos.get(c.title_id)?.numero || '—';
 
@@ -254,6 +287,33 @@ export const CobrancasView: React.FC = () => {
         </Aviso>
       )}
 
+      {orfas.length > 0 && (
+        <Aviso tipo="erro">
+          <p className="font-semibold">{orfas.length} boleto(s)/Pix em aberto de títulos que não existem mais.</p>
+          <p className="mt-0.5 opacity-90">O título foi excluído (provavelmente na limpeza de duplicidades), mas a cobrança continua valendo no Asaas e o cliente ainda poderia pagar. Cancele para evitar confusão.</p>
+          <ul className="mt-2.5 space-y-2">
+            {orfas.map(c => (
+              <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <span className="min-w-0">{nomeCliente(c)} · {formatBRL(Number(c.value))} · vence {formatDateBR(c.due_date)}</span>
+                <button type="button" disabled={cancelandoOrfa === c.id} onClick={() => void cancelarOrfa(c)} className="h-9 px-3 rounded-lg border border-current text-xs font-semibold cursor-pointer disabled:opacity-60">
+                  {cancelandoOrfa === c.id ? 'Cancelando…' : 'Cancelar cobrança'}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Aviso>
+      )}
+
+      {gruposDuplicados > 0 && onNavigate && (
+        <Aviso tipo="aviso">
+          <p className="font-semibold">Há {gruposDuplicados} grupo(s) de títulos duplicados em Contas a receber.</p>
+          <p className="mt-0.5 opacity-90">Títulos idênticos (mesmo cliente, competência, vencimento e valor) não são cobrados, para o cliente não receber 2 ou 3 boletos iguais. Faça a limpeza para eles entrarem na cobrança.</p>
+          <button type="button" onClick={irParaLimpeza} className="mt-2.5 h-10 px-4 rounded-xl border border-current text-sm font-semibold cursor-pointer">
+            Abrir a limpeza de duplicidades
+          </button>
+        </Aviso>
+      )}
+
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <StatTile label="A vencer" value={formatBRL(resumo.aVencerValor)} hint={`${resumo.aVencer} cobrança(s)`} icon={<Clock />} onClick={() => setFiltro('ABERTAS')} active={filtro === 'ABERTAS'} />
         <StatTile label="Em atraso" value={formatBRL(resumo.atrasadasValor)} hint={`${resumo.atrasadas} cobrança(s)`} tone={resumo.atrasadas ? 'danger' : 'neutral'} icon={<AlertTriangle />} onClick={() => setFiltro('ATRASO')} active={filtro === 'ATRASO'} />
@@ -373,7 +433,7 @@ export const CobrancasView: React.FC = () => {
           </Button>
           <div className="relative w-full lg:w-72">
             <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-            <input className="w-full h-10 pl-10 pr-3 rounded-xl border border-[var(--border-highlight)] bg-[var(--surface-input)] text-sm focus:outline-hidden focus:border-[var(--brand-gold-fill)]" placeholder="Buscar cliente ou título" value={busca} onChange={e => setBusca(e.target.value)} />
+            <input name="busca-cobrancas" autoComplete="off" data-lpignore="true" data-1p-ignore="true" className="w-full h-10 pl-10 pr-3 rounded-xl border border-[var(--border-highlight)] bg-[var(--surface-input)] text-sm focus:outline-hidden focus:border-[var(--brand-gold-fill)]" placeholder="Buscar cliente ou título" value={busca} onChange={e => setBusca(e.target.value)} />
           </div>
           </div>
         </div>
@@ -426,7 +486,20 @@ export const CobrancasView: React.FC = () => {
       )}
 
       {config && <AsaasConfigModal status={status} onClose={() => setConfig(false)} onSaved={() => void carregar()} />}
-      {previa && <PreviaRoboModal onClose={() => setPrevia(false)} />}
+      {previa && (
+        <PreviaRoboModal
+          onClose={() => setPrevia(false)}
+          onIrParaLimpeza={
+            onNavigate
+              ? () => {
+                  try { sessionStorage.setItem('contaju_abrir_limpeza', '1'); } catch { /* sem atalho, abre pelo menu */ }
+                  setPrevia(false);
+                  onNavigate('CONTAS_RECEBER');
+                }
+              : undefined
+          }
+        />
+      )}
       {detalhe && (
         <DetalheCobrancaModal
           cobranca={detalhe}

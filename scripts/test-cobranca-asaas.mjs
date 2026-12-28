@@ -25,7 +25,11 @@ const mock = http.createServer((req, res) => {
       return umPdf(url.pathname).then(b => { res.writeHead(200, { 'content-type': 'application/pdf' }); res.end(b); });
     }
     if (modoForaDoAr) return r(500, { errors: [{ description: 'indisponível' }] });
-    if (url.pathname === '/finance/balance') return req.headers.access_token === 'chave-ruim-0000000000000' ? r(401, { errors: [{ description: 'invalid_access_token' }] }) : r(200, { balance: 10 });
+    if (url.pathname === '/finance/balance') return req.headers.access_token === '$aact_ruim_0000000000000' ? r(401, { errors: [{ description: 'invalid_access_token' }] }) : r(200, { balance: 10 });
+    if (url.pathname === '/myAccount/commercialInfo') {
+      const outra = String(req.headers.access_token).includes('outraconta');
+      return r(200, { name: outra ? 'Conta Nova da Contaju' : 'Escritório Contaju', email: outra ? 'financeiro@contaju.example' : 'antigo@exemplo.com', cpfCnpj: outra ? '22.222.222/0001-91' : '11.111.111/0001-91' });
+    }
     if (url.pathname === '/customers' && req.method === 'GET') {
       return r(200, { data: url.searchParams.get('cpfCnpj') === '99999999999' ? [{ id: 'cus_existente', deleted: false }] : [] });
     }
@@ -116,6 +120,11 @@ function bancoFalso(tabelas) {
         if (ex) Object.assign(ex, v); else lerLinhas(t).push({ ...v });
         return { data: null, error: null };
       }
+      if (op === 'delete') {
+        const alvo = new Set(executar());
+        tabelas[t] = lerLinhas(t).filter(l => !alvo.has(l));
+        return { data: null, error: null };
+      }
       if (op === 'update') {
         for (const l of executar()) Object.assign(l, valores);
         return { data: null, error: null };
@@ -130,7 +139,8 @@ function bancoFalso(tabelas) {
       select: c => consulta(t, 'select', null).select(c),
       insert: v => consulta(t, 'insert', v),
       upsert: (v, o = {}) => consulta(t, 'upsert', { ...v, __onConflict: o.onConflict || 'id' }),
-      update: v => consulta(t, 'update', v)
+      update: v => consulta(t, 'update', v),
+      delete: () => consulta(t, 'delete', null)
     }),
     rpc: async (nome, args) => { rpcs.push({ nome, args }); return { data: { status: 'processed' }, error: null }; }
   };
@@ -230,6 +240,17 @@ await teste('gera cliente + cobrança com os dados certos e guarda o vínculo', 
   assert.equal(ch.title_id, 'a');
   assert.equal(ch.origin, 'ROBO');
   assert.equal(db.tabelas.contaju_asaas_customers[0].counterparty_id, 'cli1');
+});
+await teste('em testes o cliente NUNCA é avisado, mesmo com a opção ligada; em produção a opção vale', async () => {
+  for (const [ambiente, desligado] of [['sandbox', true], ['producao', false]]) {
+    chamadas.length = 0; pagamentos.clear();
+    const db = cenario();
+    Object.assign(db.tabelas.contaju_asaas_config[0], { ambiente, notificar_cliente: true });
+    const cx = await sv.abrirContexto(db, ORG, segredo);
+    const sel = await sv.selecionarParaRobo(cx, { hoje });
+    await sv.gerarLote(cx, sel.cobrar.filter(i => i.titulo.id === 'a'), { origem: 'ROBO' });
+    assert.equal(chamadas.find(c => c.caminho === '/customers' && c.metodo === 'POST').corpo.notificationDisabled, desligado);
+  }
 });
 await teste('cliente que já existe no Asaas (mesmo CPF) é reaproveitado, sem duplicar', async () => {
   chamadas.length = 0; pagamentos.clear();
@@ -374,6 +395,51 @@ await teste('sincronizar: pega o que o Asaas já sabe (pago, vencido) e manda pa
   assert.ok(db.tabelas.contaju_asaas_charges.every(c => c.synced_at));
 });
 
+console.log('Troca de conta do Asaas');
+const baseConta = () => cenario({
+  contaju_asaas_customers: [{ org_id: ORG, counterparty_id: 'cli1', asaas_customer_id: 'cus_antigo', cpf_cnpj: '12345678000190' }],
+  contaju_asaas_charges: [
+    { id: 'a1', org_id: ORG, title_id: 'x1', status: 'PENDING', asaas_payment_id: 'p1' },
+    { id: 'a2', org_id: ORG, title_id: 'x2', status: 'OVERDUE', asaas_payment_id: 'p2' },
+    { id: 'a3', org_id: ORG, title_id: 'x3', status: 'RECEIVED', asaas_payment_id: 'p3', applied_at: '2026-11-01' }
+  ]
+});
+await teste('mesma conta (só trocou a chave): nada é descartado', async () => {
+  const db = baseConta();
+  db.tabelas.contaju_asaas_config[0].webhook_ativado_em = '2026-11-13';
+  const r = await ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { chave: '$aact_mesma_conta_000000000' } } });
+  assert.equal(r.contaTrocada, false);
+  assert.equal(db.tabelas.contaju_asaas_customers.length, 1);
+  assert.equal(db.tabelas.contaju_asaas_charges.filter(c => c.status === 'PENDING').length, 1);
+  assert.ok(db.tabelas.contaju_asaas_config[0].webhook_ativado_em);
+});
+await teste('conta DIFERENTE em testes: descarta clientes e cobranças abertas antigas, zera o aviso automático, guarda as pagas', async () => {
+  const db = baseConta();
+  db.tabelas.contaju_asaas_config[0].webhook_ativado_em = '2026-11-13';
+  db.tabelas.contaju_asaas_config[0].webhook_token_hash = 'hash-antigo';
+  const r = await ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { chave: '$aact_outraconta_000000000' } } });
+  assert.equal(r.contaTrocada, true);
+  assert.equal(r.conta.email, 'financeiro@contaju.example');
+  assert.equal(db.tabelas.contaju_asaas_customers.length, 0);
+  const st = Object.fromEntries(db.tabelas.contaju_asaas_charges.map(c => [c.id, c.status]));
+  assert.deepEqual(st, { a1: 'DELETED', a2: 'DELETED', a3: 'RECEIVED' });
+  const cfg = db.tabelas.contaju_asaas_config[0];
+  assert.equal(cfg.webhook_ativado_em, null);
+  assert.equal(cfg.webhook_token_hash, null);
+  assert.equal(cfg.ativo, true); // o resto da configuração continua
+});
+await teste('conta diferente em PRODUÇÃO com cobranças abertas: recusa (não perde cobrança valendo)', async () => {
+  const db = baseConta();
+  db.tabelas.contaju_asaas_config[0].ambiente = 'producao';
+  await rejeita(ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { chave: '$aact_outraconta_000000000' } } }), /outra conta do Asaas/);
+  assert.equal(db.tabelas.contaju_asaas_charges.filter(c => c.status === 'PENDING').length, 1);
+});
+await teste('testar conexão informa de quem é a conta', async () => {
+  const r = await ACOES.testar({ admin: cenario(), env: envSrv, ctx: dono, orgId: ORG });
+  assert.equal(r.conta.nome, 'Escritório Contaju');
+  assert.equal(r.conta.email, 'antigo@exemplo.com');
+});
+
 console.log('Imprimir boletos (PDF único)');
 const urlPdf = n => `${process.env.ASAAS_API_URL_OVERRIDE}/pdf/${n}`;
 await teste('junta os boletos em um PDF só, só os em aberto com PDF', async () => {
@@ -412,17 +478,24 @@ console.log('Configuração');
 await teste('só gestor configura', async () => {
   await rejeita(ACOES.salvar_config({ admin: cenario(), env: envSrv, ctx: membro, orgId: ORG, body: { config: {} } }), /responsável|consultoria/);
 });
+await teste('texto que não parece chave do Asaas (ex.: uma senha preenchida sozinha pelo navegador) é recusado ANTES de ir ao Asaas', async () => {
+  chamadas.length = 0;
+  const db = cenario({ contaju_asaas_credentials: [] });
+  await rejeita(ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { chave: 'MinhaSenhaSuperSecreta123' } } }), /não parece uma chave do Asaas/);
+  assert.equal(chamadas.length, 0); // nada saiu para o Asaas
+  assert.equal(db.tabelas.contaju_asaas_credentials.length, 0);
+});
 await teste('chave recusada pelo Asaas não é guardada', async () => {
   const db = cenario({ contaju_asaas_credentials: [] });
-  await rejeita(ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { chave: 'chave-ruim-0000000000000' } } }), /não aceitou esta chave/);
+  await rejeita(ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { chave: '$aact_ruim_0000000000000' } } }), /não aceitou esta chave/);
   assert.equal(db.tabelas.contaju_asaas_credentials.length, 0);
 });
 await teste('chave boa é guardada CIFRADA (nunca em texto puro) e dá para abrir de volta', async () => {
   const db = cenario({ contaju_asaas_credentials: [], contaju_asaas_config: [] });
-  await ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { chave: 'chave-nova-de-teste-000000000', bankAccountId: 'b1', ativo: true } } });
+  await ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { chave: '$aact_nova_de_teste_000000000', bankAccountId: 'b1', ativo: true } } });
   const guardado = db.tabelas.contaju_asaas_credentials[0].api_key_cifrada;
-  assert.ok(!guardado.includes('chave-nova'));
-  assert.equal(decifrar(guardado, segredo).toString('utf8'), 'chave-nova-de-teste-000000000');
+  assert.ok(!guardado.includes('aact_nova'));
+  assert.equal(decifrar(guardado, segredo).toString('utf8'), '$aact_nova_de_teste_000000000');
   const cfg = db.tabelas.contaju_asaas_config[0];
   assert.equal(cfg.ambiente, 'sandbox'); // padrão seguro
   assert.equal(cfg.ativo, true);
@@ -430,7 +503,7 @@ await teste('chave boa é guardada CIFRADA (nunca em texto puro) e dá para abri
 });
 await teste('produção exige confirmação; trocar de ambiente exige a chave do novo ambiente', async () => {
   const db = cenario();
-  await rejeita(ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { ambiente: 'producao', chave: 'chave-prod-de-teste-000000000' } } }), /Confirme que quer usar o Asaas de verdade/);
+  await rejeita(ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { ambiente: 'producao', chave: '$aact_prod_de_teste_000000000' } } }), /Confirme que quer usar o Asaas de verdade/);
   await rejeita(ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { ambiente: 'producao', confirmarProducao: true } } }), /informe também a chave/);
   assert.equal(db.tabelas.contaju_asaas_config[0].ambiente, 'sandbox');
 });
@@ -444,7 +517,7 @@ await teste('ativar sem conta bancária é recusado; valores fora da faixa tamb�
 });
 await teste('salvar só a chave NÃO desliga o robô nem mexe no resto (campos ausentes ficam como estão)', async () => {
   const db = cenario();
-  await ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { chave: 'chave-trocada-0000000000000' } } });
+  await ACOES.salvar_config({ admin: db, env: envSrv, ctx: dono, orgId: ORG, body: { config: { chave: '$aact_trocada_0000000000000' } } });
   const cfg = db.tabelas.contaju_asaas_config[0];
   assert.equal(cfg.robo_ativo, true);
   assert.equal(cfg.ativo, true);
@@ -481,7 +554,7 @@ await teste('ativar avisos: exige e-mail válido (o Asaas exige); cria com token
 console.log('Webhook (banco simulado por HTTP)');
 // Banco REST de mentira só com o que o webhook usa
 const restChamadas = [];
-let restConfig = { ativo: true, webhook_token_hash: createHash('sha256').update('token-certo').digest('hex'), importar_assinaturas_crm: true };
+let restConfig = { ativo: true, ambiente: 'producao', webhook_token_hash: createHash('sha256').update('token-certo').digest('hex'), importar_assinaturas_crm: true };
 const rest = http.createServer((rq, rs) => {
   let c = ''; rq.on('data', d => (c += d));
   rq.on('end', () => {
@@ -517,6 +590,16 @@ await teste('assinatura do CRM Varejo: busca o cliente no Asaas e manda junto', 
   assert.equal(r.codigo, 200);
   assert.equal(restChamadas[0].customer_in.name, 'Loja da Maria');
   assert.ok(chamadas.some(c => c.caminho === '/customers/cus_crm'));
+});
+await teste('em TESTES (sandbox) o pagamento do CRM Varejo é ignorado: nunca vira receita real', async () => {
+  restConfig = { ...restConfig, ambiente: 'sandbox' };
+  restChamadas.length = 0; chamadas.length = 0;
+  const r = resFalsa(); await webhook(post({ 'asaas-access-token': 'token-certo' }, evento({ payment: { id: 'pay_crm_t', status: 'RECEIVED', value: 149.9, description: 'CRM Varejo - mensalidade', customer: 'cus_crm' } })), r);
+  restConfig = { ...restConfig, ambiente: 'producao' };
+  assert.equal(r.codigo, 200);
+  assert.equal(r.corpo.status, 'ignored');
+  assert.equal(restChamadas.length, 0); // nem chegou ao banco
+  assert.equal(chamadas.length, 0); // nem buscou o cliente no Asaas
 });
 await teste('pagamento de outro produto: não busca nada, só passa adiante (o banco ignora)', async () => {
   restChamadas.length = 0; chamadas.length = 0;

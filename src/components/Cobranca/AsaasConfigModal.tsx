@@ -57,6 +57,7 @@ export const AsaasConfigModal: React.FC<Props> = ({ status, onClose, onSaved }) 
   const [avisos, setAvisos] = useState<{ carregando: boolean; manual?: { url: string; token: string; motivo?: string }; ok?: boolean; erro?: string }>({ carregando: false });
   const [emailAvisos, setEmailAvisos] = useState('');
   const [resultado, setResultado] = useState(false);
+  const [aviso, setAviso] = useState('');
   const [copiado, setCopiado] = useState('');
 
   const contasBanco = useMemo(() => storage.getBankAccounts().filter(b => b.status === 'ATIVO'), []);
@@ -72,8 +73,9 @@ export const AsaasConfigModal: React.FC<Props> = ({ status, onClose, onSaved }) 
     setErro('');
     setSalvando(true);
     try {
-      await asaasApi.salvarConfig(f);
+      const r = await asaasApi.salvarConfig(f);
       avisarMudancaAsaas();
+      setAviso(r.contaTrocada ? `Esta chave é de outra conta do Asaas${r.conta?.email ? ` (${r.conta.email})` : ''}. Os boletos de teste da conta antiga foram descartados e é preciso ativar os avisos automáticos de novo.` : '');
       setResultado(true);
     } catch (e: any) {
       setErro(e?.message || 'Não foi possível salvar.');
@@ -87,9 +89,14 @@ export const AsaasConfigModal: React.FC<Props> = ({ status, onClose, onSaved }) 
     setTestando(true);
     try {
       // Se digitou uma chave nova, salva antes de testar (o teste usa a chave guardada)
-      if (f.chave.trim()) await asaasApi.salvarConfig({ ambiente: f.ambiente, chave: f.chave, confirmarProducao: f.confirmarProducao });
+      let trocou = '';
+      if (f.chave.trim()) {
+        const s = await asaasApi.salvarConfig({ ambiente: f.ambiente, chave: f.chave, confirmarProducao: f.confirmarProducao });
+        if (s.contaTrocada) trocou = ' Conta diferente da anterior: os boletos de teste antigos foram descartados e é preciso ativar os avisos de novo.';
+      }
       const r = await asaasApi.testar();
-      setTeste({ ok: true, texto: `Conexão funcionando no ambiente de ${r.ambiente === 'producao' ? 'produção (valendo)' : 'testes'}.` });
+      const quem = r.conta?.nome || r.conta?.email ? ` Conta: ${[r.conta?.nome, r.conta?.email].filter(Boolean).join(' · ')}.` : '';
+      setTeste({ ok: true, texto: `Conexão funcionando no ambiente de ${r.ambiente === 'producao' ? 'produção (valendo)' : 'testes'}.${quem}${trocou}` });
       setF(prev => ({ ...prev, chave: '' }));
       onSaved();
     } catch (e: any) {
@@ -127,6 +134,11 @@ export const AsaasConfigModal: React.FC<Props> = ({ status, onClose, onSaved }) 
         bloqueado={salvando}
         footer={
           <>
+            {erro && (
+              <p role="alert" className="sm:mr-auto sm:flex-1 text-sm text-[var(--status-danger)] leading-snug self-center">
+                {erro}
+              </p>
+            )}
             <Button variant="ghost" className="h-12" onClick={onClose} disabled={salvando}>
               Cancelar
             </Button>
@@ -137,8 +149,6 @@ export const AsaasConfigModal: React.FC<Props> = ({ status, onClose, onSaved }) 
         }
       >
         <div className="space-y-7">
-          {erro && <Aviso tipo="erro">{erro}</Aviso>}
-
           <section className="space-y-3">
             <h3 className="text-sm font-semibold text-[var(--text-primary)]">Ambiente</h3>
             <div className="grid sm:grid-cols-2 gap-3">
@@ -156,7 +166,21 @@ export const AsaasConfigModal: React.FC<Props> = ({ status, onClose, onSaved }) 
               label={status.temChave ? 'Nova chave (deixe vazio para manter a atual)' : 'Chave da API'}
               hint="No Asaas: Integrações > Chave de API. Fica guardada com criptografia no servidor e nunca aparece de novo aqui."
             >
-              <input className={CAMPO} type="password" autoComplete="off" value={f.chave} onChange={e => set('chave', e.target.value)} />
+              <input
+                className={CAMPO}
+                type="text"
+                name="asaas-chave-api"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
+                style={{ WebkitTextSecurity: 'disc' } as React.CSSProperties}
+                value={f.chave}
+                onChange={e => set('chave', e.target.value)}
+              />
             </Campo>
             <div className="flex flex-wrap items-center gap-3">
               <Button onClick={() => void testar()} disabled={testando || !temChave} icon={testando ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}>
@@ -206,7 +230,7 @@ export const AsaasConfigModal: React.FC<Props> = ({ status, onClose, onSaved }) 
                 <input className={CAMPO} inputMode="decimal" value={f.jurosMensalPercentual} onChange={e => set('jurosMensalPercentual', e.target.value)} />
               </Campo>
             </div>
-            <Interruptor ligado={f.notificarCliente} onChange={v => set('notificarCliente', v)} titulo="Deixar o Asaas avisar o cliente por e-mail e SMS" texto="Desligado, o cliente só recebe o que você mandar. Vale para clientes novos criados no Asaas." />
+            <Interruptor ligado={f.notificarCliente} onChange={v => set('notificarCliente', v)} titulo="Deixar o Asaas avisar o cliente por e-mail e SMS" texto="Desligado, o cliente só recebe o que você mandar. Vale para clientes novos criados no Asaas e só em produção: em testes o cliente nunca é avisado." />
           </section>
 
           <section className="space-y-3">
@@ -215,7 +239,7 @@ export const AsaasConfigModal: React.FC<Props> = ({ status, onClose, onSaved }) 
               ligado={f.importarAssinaturasCrm}
               onChange={v => set('importarAssinaturasCrm', v)}
               titulo="Lançar como receita as assinaturas pagas"
-              texto="Quando um cliente do CRM Varejo paga a mensalidade, ela entra aqui sozinha como receita (assinatura do sistema), já baixada."
+              texto="Quando um cliente do CRM Varejo paga a mensalidade, ela entra aqui sozinha como receita (assinatura do sistema), já baixada. Só vale no ambiente de produção: em testes os pagamentos do CRM são ignorados, para não virarem receita falsa nos seus livros."
             />
             {f.importarAssinaturasCrm && (
               <Campo label="Conta de receita das assinaturas" hint="Plano de contas onde a assinatura do sistema é registrada.">
@@ -239,10 +263,24 @@ export const AsaasConfigModal: React.FC<Props> = ({ status, onClose, onSaved }) 
           <section className="space-y-3">
             <h3 className="text-sm font-semibold text-[var(--text-primary)]">Avisos automáticos de pagamento</h3>
             <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
-              O Asaas avisa o sistema assim que um cliente paga, e o sistema dá a baixa. {status.config?.webhook_ativado_em ? 'Já está ativado.' : 'Salve a configuração com o Asaas ligado, depois ative aqui.'}
+              O Asaas avisa o sistema assim que um cliente paga, e o sistema dá a baixa. {status.config?.webhook_ativado_em ? 'Já está ativado: não precisa fazer de novo.' : 'Salve a configuração com o Asaas ligado, depois ative aqui.'}
             </p>
             <Campo label="Seu e-mail" hint="O Asaas exige um e-mail para avisar se os avisos automáticos pararem de funcionar. Ele só é usado para isso e não fica guardado aqui.">
-              <input className={CAMPO} type="email" autoComplete="off" value={emailAvisos} onChange={e => setEmailAvisos(e.target.value)} />
+              <input
+                className={CAMPO}
+                type="text"
+                inputMode="email"
+                name="asaas-email-avisos"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
+                value={emailAvisos}
+                onChange={e => setEmailAvisos(e.target.value)}
+              />
             </Campo>
             <Button onClick={() => void ativarAvisos()} disabled={avisos.carregando || !status.config?.ativo || !emailAvisos.includes('@')} icon={avisos.carregando ? <Loader2 className="w-4 h-4 animate-spin" /> : undefined}>
               {status.config?.webhook_ativado_em ? 'Ativar de novo (novo segredo)' : 'Ativar avisos automáticos'}
@@ -281,6 +319,7 @@ export const AsaasConfigModal: React.FC<Props> = ({ status, onClose, onSaved }) 
           }}
         >
           {f.ativo ? 'A conexão com o Asaas está ligada.' : 'A conexão está desligada: nada será gerado nem baixado até você ligar.'}
+          {aviso && <span className="block mt-2">{aviso}</span>}
         </ResultadoModal>
       )}
     </>

@@ -177,8 +177,8 @@ async function chamar<T>(action: string, dados: Record<string, unknown> = {}): P
 
 export const asaasApi = {
   status: () => chamar<AsaasStatusInfo>('status'),
-  salvarConfig: (config: Partial<AsaasConfigInput>) => chamar<{ ok: true }>('salvar_config', { config }),
-  testar: () => chamar<{ ok: true; ambiente: AsaasAmbiente }>('testar'),
+  salvarConfig: (config: Partial<AsaasConfigInput>) => chamar<{ ok: true; contaTrocada?: boolean; conta?: { nome: string | null; email: string | null } | null }>('salvar_config', { config }),
+  testar: () => chamar<{ ok: true; ambiente: AsaasAmbiente; conta?: { nome: string | null; email: string | null } | null }>('testar'),
   ativarAvisos: (email: string) => chamar<{ ok: boolean; manual?: boolean; url?: string; token?: string; motivo?: string }>('ativar_avisos', { email }),
   previa: () => chamar<AsaasPrevia>('previa'),
   gerar: (titleIds: string[], extra: { forma?: 'BOLETO' | 'PIX'; vencimento?: string } = {}) => chamar<AsaasGerarResultado>('gerar', { titleIds, ...extra }),
