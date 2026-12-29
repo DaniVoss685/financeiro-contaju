@@ -27,7 +27,7 @@ import { BankStatementEntry, FinancialTitle, Counterparty } from '../../types';
 import { FinancialEngine, formatBRL, formatDateBR } from '../../services/financialEngine';
 import { storage } from '../../services/storageService';
 import { learnAndCreateRuleFromTransaction } from '../../services/reconciliationRulesService';
-import { calculateReconciliationSimilarity } from '../../services/reconciliationMatchingEngine';
+import { calculateReconciliationSimilarity, buildPaymentsByTitle, getTitleMatchAmount } from '../../services/reconciliationMatchingEngine';
 import { TitleSettlementHistoryModal } from './TitleSettlementHistoryModal';
 import { RecurringSeriesService } from '../../services/recurringSeriesService';
 
@@ -92,10 +92,16 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
   // "Ajustar este e os próximos meses": o novo valor também vale para as próximas recorrências em aberto
   const [adjustFuture, setAdjustFuture] = useState<boolean>(false);
 
+  // Baixas já feitas: um título já baixado é comparado pelo que foi pago
+  const paymentsByTitle = useMemo(
+    () => (isOpen ? buildPaymentsByTitle(storage.getSettlements()) : new Map<string, { amount: number; date: string }[]>()),
+    [isOpen, singleTitle?.id]
+  );
+
   // Inicializa valores sempre que o modal abre ou os itens mudam
   useEffect(() => {
     if (isOpen && singleStmt && singleTitle) {
-      const titleBal = singleTitle.balancePrincipal > 0 ? singleTitle.balancePrincipal : singleTitle.originalAmount;
+      const titleBal = getTitleMatchAmount(singleTitle, paymentsByTitle.get(singleTitle.id), singleStmt.amount);
       const stmtAbs = Math.round(Math.abs(Number(singleStmt.amount) || 0) * 100) / 100;
       
       const canPartial = stmtAbs < titleBal - 0.005;
@@ -137,19 +143,20 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
     const expectedType = singleStmt.amount < 0 ? 'PAGAR' : 'RECEBER';
     
     return pool
-      .filter(t => t.type === expectedType && t.settlementState !== 'LIQUIDADO')
+      // Já baixados também entram (só os que ainda não foram conciliados)
+      .filter(t => t.type === expectedType && !(t.settlementState === 'LIQUIDADO' && t.reconciliationStatus === 'CONCILIADO'))
       .map(t => {
         const cp = counterpartyMap.get(t.counterpartyId);
-        const match = calculateReconciliationSimilarity(singleStmt, t, cp);
+        const match = calculateReconciliationSimilarity(singleStmt, t, cp, paymentsByTitle.get(t.id));
         return { title: t, match, cp };
       })
       .sort((a, b) => b.match.score - a.match.score)
       .slice(0, 5);
-  }, [isOpen, singleStmt, singleTitle, allAvailableTitles, counterpartyMap]);
+  }, [isOpen, singleStmt, singleTitle, allAvailableTitles, counterpartyMap, paymentsByTitle]);
 
   // Cálculos para Par Unitário
   const stmtAbsAmount = singleStmt ? Math.round(Math.abs(Number(singleStmt.amount) || 0) * 100) / 100 : 0;
-  const currentTitleBalance = singleTitle ? (singleTitle.balancePrincipal > 0 ? singleTitle.balancePrincipal : singleTitle.originalAmount) : 0;
+  const currentTitleBalance = singleTitle ? getTitleMatchAmount(singleTitle, paymentsByTitle.get(singleTitle.id), singleStmt?.amount) : 0;
   
   // Recorrência: próximos lançamentos da mesma série ainda em aberto (meses pagos ou fechados nunca são alterados)
   const futureOpenTitles = useMemo(() => {
@@ -189,7 +196,7 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
   })();
 
   // Opção de Pagamento / Recebimento Parcial (quando o extrato é menor que o saldo do título)
-  const canPartialSettlement = Boolean(!isMultiSelection && singleStmt && singleTitle && stmtAbsAmount < currentTitleBalance - 0.005);
+  const canPartialSettlement = Boolean(!isMultiSelection && singleStmt && singleTitle && singleTitle.settlementState !== 'LIQUIDADO' && stmtAbsAmount < currentTitleBalance - 0.005);
 
   // Distinção de natureza: RECEBER (tarifa bancária é retida/descontada na entrada) vs PAGAR (tarifa bancária é debitada a mais)
   const isReceipt = singleTitle ? singleTitle.type === 'RECEBER' : (singleStmt ? Number(singleStmt.amount) > 0 : true);
@@ -205,7 +212,7 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
   // Cálculos para Multi-seleção
   const totalStmtsAmount = Math.round(selectedStatements.reduce((sum, s) => sum + Math.abs(Number(s.amount) || 0), 0) * 100) / 100;
   const totalTitlesAmount = Math.round(effectiveTitles.reduce((sum, t) => {
-    const val = t.balancePrincipal > 0 ? t.balancePrincipal : t.originalAmount;
+    const val = getTitleMatchAmount(t, paymentsByTitle.get(t.id));
     return sum + (Number(val) || 0);
   }, 0) * 100) / 100;
   const multiDifference = Math.round((totalStmtsAmount - totalTitlesAmount) * 100) / 100;
@@ -595,7 +602,7 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
                     ? 'bg-emerald-500/20 text-[var(--status-success)] border border-emerald-500/40' 
                     : 'bg-rose-500/30 text-[var(--status-danger)] border border-rose-500/50'
                 }`}>
-                  {canConfirm ? '✓ 100% Batendo' : '⚠ Exige Correção de Valores'}
+                  {!isMultiSelection && !singleTitle ? 'Escolha o título' : canConfirm ? '✓ 100% Batendo' : '⚠ Exige Correção de Valores'}
                 </span>
               </div>
               <p className="text-xs text-[var(--text-secondary)]">
@@ -620,7 +627,7 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
           {/* ========================================================================= */}
           {/* ALERTA MANDATÓRIO QUANDO OS VALORES NÃO FOREM CORRIGIDOS E NÃO BATEREM 100% */}
           {/* ========================================================================= */}
-          {!canConfirm ? (
+          {!isMultiSelection && !singleTitle ? null : !canConfirm ? (
             <div className="rounded-xl border border-[var(--status-danger)]/40 bg-[var(--status-danger-bg)] px-4 py-3 space-y-3 animate-in fade-in">
               <p className="text-sm text-[var(--text-primary)] flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-[var(--status-danger)] shrink-0" />
@@ -860,7 +867,7 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
                       </span>
                     </div>
                     <div className="text-right">
-                      <span className="text-[10px] text-[var(--text-muted)] uppercase font-semibold block">Saldo em Aberto:</span>
+                      <span className="text-[10px] text-[var(--text-muted)] uppercase font-semibold block">{singleTitle.settlementState === 'LIQUIDADO' ? (singleTitle.type === 'PAGAR' ? 'Valor Pago:' : 'Valor Recebido:') : 'Saldo em Aberto:'}</span>
                       <span className="text-base font-extrabold font-mono text-slate-900 dark:text-amber-400">
                         {formatBRL(currentTitleBalance)}
                       </span>
@@ -913,11 +920,11 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
                   <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
                     {topCandidateTitles.length === 0 ? (
                       <p className="text-[11px] text-[var(--text-muted)] py-3 text-center">
-                        Nenhum título {singleStmt.amount < 0 ? 'a pagar' : 'a receber'} em aberto no momento.
+                        Nenhum título {singleStmt.amount < 0 ? 'a pagar' : 'a receber'} disponível para conciliar.
                       </p>
                     ) : (
                       topCandidateTitles.map(({ title: t, match, cp }) => {
-                        const bal = t.balancePrincipal > 0 ? t.balancePrincipal : t.originalAmount;
+                        const bal = getTitleMatchAmount(t, paymentsByTitle.get(t.id), singleStmt.amount);
                         return (
                           <div 
                             key={t.id} 
@@ -931,6 +938,11 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">{t.titleNumber}</span>
                                 <span className="text-[10px] text-[var(--text-muted)]">Venc: {formatDateBR(t.dueDate)}</span>
+                                {t.settlementState === 'LIQUIDADO' && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded border border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
+                                    {t.type === 'PAGAR' ? 'Já pago' : 'Já recebido'}
+                                  </span>
+                                )}
                                 {match.score >= 40 && (
                                   <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
                                     {match.score}% compatível
@@ -1156,7 +1168,9 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
             ) : (
               <span className="text-rose-600 dark:text-rose-400 font-bold flex items-center gap-1.5">
                 <Lock className="w-4 h-4 text-rose-500" />
-                Conciliação bloqueada: diferença de {formatBRL(Math.abs(isMultiSelection ? multiDifference : differenceToStatement))}. Marque "Pagamento Parcial" ou informe Desconto/Acréscimo.
+                {!isMultiSelection && !singleTitle
+                  ? 'Escolha um título para conciliar.'
+                  : <>Conciliação bloqueada: diferença de {formatBRL(Math.abs(isMultiSelection ? multiDifference : differenceToStatement))}. Marque "Pagamento Parcial" ou informe Desconto/Acréscimo.</>}
               </span>
             )}
           </div>
@@ -1195,7 +1209,7 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
               ) : (
                 <>
                   <Lock className="w-4 h-4 text-rose-500 stroke-[2.5]" />
-                  <span>CONCILIAÇÃO BLOQUEADA (MARQUE PARCIAL OU AJUSTE VALORES)</span>
+                  <span>{!isMultiSelection && !singleTitle ? 'ESCOLHA UM TÍTULO' : 'CONCILIAÇÃO BLOQUEADA (MARQUE PARCIAL OU AJUSTE VALORES)'}</span>
                 </>
               )}
             </button>

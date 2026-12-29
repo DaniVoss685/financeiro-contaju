@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, UserCheck, Building, Mail, Phone, MapPin, FileText, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { Counterparty } from '../../types';
 import { storage } from '../../services/storageService';
+import { EnderecoFields } from '../Common/EnderecoFields';
 import { CNPJInputField } from '../Common/CNPJInputField';
 import { useIsSimpleMode } from '../../hooks/useViewMode';
 import { validateFiscalDocument } from '../../utils/cnpjValidator';
@@ -152,8 +153,8 @@ export const CompleteCounterpartyModal: React.FC<CompleteCounterpartyModalProps>
     : `Editar Cadastro de ${formData.type === 'CLIENTE' ? 'Cliente' : 'Fornecedor'}`;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white dark:bg-[#131316] rounded-xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200 dark:border-[#26262b] animate-in fade-in zoom-in-95">
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 backdrop-blur-xs flex items-start justify-center p-4">
+      <div className="bg-white dark:bg-[#131316] rounded-xl shadow-2xl my-auto max-w-lg w-full overflow-hidden border border-slate-200 dark:border-[#26262b] animate-in fade-in zoom-in-95">
         
         {/* Header */}
         <div className="px-6 py-4 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-primary)]">
@@ -195,7 +196,7 @@ export const CompleteCounterpartyModal: React.FC<CompleteCounterpartyModalProps>
           )}
           
           <div>
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label className="block font-medium text-[var(--text-secondary)] mb-1">
               {simple ? 'Nome *' : 'Razão Social / Nome Completo *'}
             </label>
             <input
@@ -209,7 +210,7 @@ export const CompleteCounterpartyModal: React.FC<CompleteCounterpartyModalProps>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="adv-only">
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+              <label className="block font-medium text-[var(--text-secondary)] mb-1">
                 Nome Fantasia
               </label>
               <input
@@ -237,7 +238,7 @@ export const CompleteCounterpartyModal: React.FC<CompleteCounterpartyModalProps>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+              <label className="block font-medium text-[var(--text-secondary)] mb-1">
                 {simple ? 'E-mail' : 'E-mail para Faturamento'}
               </label>
               <input
@@ -250,7 +251,7 @@ export const CompleteCounterpartyModal: React.FC<CompleteCounterpartyModalProps>
             </div>
 
             <div>
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+              <label className="block font-medium text-[var(--text-secondary)] mb-1">
                 Telefone / WhatsApp
               </label>
               <input
@@ -263,21 +264,13 @@ export const CompleteCounterpartyModal: React.FC<CompleteCounterpartyModalProps>
             </div>
           </div>
 
-          <div>
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-              {simple ? 'Endereço' : 'Endereço Completo'}
-            </label>
-            <input
-              type="text"
-              value={formData.address || ''}
-              onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-              placeholder="Av. Paulista, 1000 - Sala 12 - São Paulo/SP"
-              className="w-full rounded-lg border border-slate-300 dark:border-[#26262b] bg-white dark:bg-[#1b1b20] text-slate-900 dark:text-slate-100 px-3 py-1.5 focus:ring-2 focus:ring-amber-500 focus:outline-none"
-            />
-          </div>
+          <EnderecoFields
+            value={formData.address || ''}
+            onChange={address => setFormData(prev => ({ ...prev, address }))}
+          />
 
           <div>
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label className="block font-medium text-[var(--text-secondary)] mb-1">
               {simple ? 'Observações' : 'Observações Adicionais'}
             </label>
             <textarea

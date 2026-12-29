@@ -50,7 +50,7 @@ import { FinancialEngine, formatBRL, formatDateBR, getFilteredChartAccounts, for
 import { parseOFX, parseOFXFull } from '../../utils/ofxParser';
 import { parseBankStatementPdf } from '../../utils/bankStatementPdfParser';
 import { dedupeIncoming, addImportLog, getImportLog, periodOf, coverageOf, nextDay } from '../../utils/statementImport';
-import { calculateReconciliationSimilarity } from '../../services/reconciliationMatchingEngine';
+import { calculateReconciliationSimilarity, buildPaymentsByTitle, getTitleMatchAmount } from '../../services/reconciliationMatchingEngine';
 import { normalizeForSearch, matchesSearch } from '../../utils/searchUtils';
 import { SearchableSelect, SelectOption } from '../Common/SearchableSelect';
 import { ReconciliationRulesModal } from './ReconciliationRulesModal';
@@ -534,18 +534,21 @@ export const ReconciliationView: React.FC = () => {
     return Math.round(selectedStmts.reduce((sum, s) => sum + Math.abs(Number(s.amount) || 0), 0) * 100) / 100;
   }, [selectedStmts]);
 
+  // Baixas já feitas por título: é com elas que um título já baixado é comparado com o extrato
+  const paymentsByTitle = useMemo(() => buildPaymentsByTitle(storage.getSettlements()), [titles, refreshKey]);
+
   const totalTitlesAmount = useMemo(() => {
     return Math.round(selectedTitles.reduce((sum, t) => {
-      const val = t.balancePrincipal > 0 ? t.balancePrincipal : t.originalAmount;
-      return sum + (Number(val) || 0);
+      return sum + (Number(getTitleMatchAmount(t, paymentsByTitle.get(t.id))) || 0);
     }, 0) * 100) / 100;
-  }, [selectedTitles]);
+  }, [selectedTitles, paymentsByTitle]);
 
   const isMultiSelection = selectedStmtIds.length > 1 || selectedTitleIds.length > 1;
   const multiDifference = Math.round((totalStmtsAmount - totalTitlesAmount) * 100) / 100;
   const isMultiExact = Math.abs(multiDifference) < 0.005;
   // N pagamentos do extrato → 1 título, somando menos que o saldo (baixa parcial, o resto fica em aberto)
   const isPartialNx1 = selectedStmtIds.length > 1 && selectedTitles.length === 1 && !isMultiExact &&
+    selectedTitles[0].settlementState !== 'LIQUIDADO' &&
     totalStmtsAmount < ((selectedTitles[0].balancePrincipal > 0 ? selectedTitles[0].balancePrincipal : selectedTitles[0].originalAmount) - 0.005);
 
   // Pré-visualização Automática do Impacto no Fluxo de Caixa / Saldo Bancário (Sugestão 1)
@@ -914,7 +917,7 @@ export const ReconciliationView: React.FC = () => {
   // Sincroniza os valores de ajuste quando o par de seleção muda
   useEffect(() => {
     if (selectedStmt && selectedTitle) {
-      const p = selectedTitle.balancePrincipal > 0 ? selectedTitle.balancePrincipal : selectedTitle.originalAmount;
+      const p = getTitleMatchAmount(selectedTitle, paymentsByTitle.get(selectedTitle.id), selectedStmt.amount);
       setAdjPrincipal(p);
       setAdjInterest(0);
       setAdjFine(0);
@@ -930,7 +933,7 @@ export const ReconciliationView: React.FC = () => {
   }, [selectedStmtId, selectedTitleId]);
 
   const stmtAbsAmount = selectedStmt ? Math.round(Math.abs(selectedStmt.amount) * 100) / 100 : 0;
-  const currentTitleBalance = selectedTitle ? (selectedTitle.balancePrincipal > 0 ? selectedTitle.balancePrincipal : selectedTitle.originalAmount) : 0;
+  const currentTitleBalance = selectedTitle ? getTitleMatchAmount(selectedTitle, paymentsByTitle.get(selectedTitle.id), selectedStmt?.amount) : 0;
   
   // Total liquidado considerando Principal + Juros + Multa - Desconto
   const totalSettledCalculated = Math.round((adjPrincipal + adjInterest + adjFine - adjDiscount) * 100) / 100;
@@ -975,7 +978,7 @@ export const ReconciliationView: React.FC = () => {
     try {
       const today = new Date().toISOString().split('T')[0];
       const stmtAbs = Math.round(Math.abs(Number(stmt.amount) || 0) * 100) / 100;
-      const titleBal = title.balancePrincipal > 0 ? title.balancePrincipal : title.originalAmount;
+      const titleBal = getTitleMatchAmount(title, paymentsByTitle.get(title.id), stmt.amount);
       
       let p = titleBal;
       let interest = 0;
@@ -1905,7 +1908,7 @@ export const ReconciliationView: React.FC = () => {
     // =========================================================================
     if (!selectedStmt || !selectedTitle) return;
 
-    const titleBal = selectedTitle.balancePrincipal > 0 ? selectedTitle.balancePrincipal : selectedTitle.originalAmount;
+    const titleBal = getTitleMatchAmount(selectedTitle, paymentsByTitle.get(selectedTitle.id), selectedStmt.amount);
     const stmtAbs = Math.abs(Number(selectedStmt.amount) || 0);
 
     // Se houver divergência, abre obrigatoriamente a janela de conciliação para Pagamento Parcial ou Ajuste
@@ -2537,7 +2540,7 @@ export const ReconciliationView: React.FC = () => {
     // "quando selecionar o card do etrato, ja ordenar por ordem de maior chance de compatibilidade automaticamente em ordem decrescente"
     const scored = candidates.map(t => {
       const person = counterpartyMap.get(t.counterpartyId);
-      const match = calculateReconciliationSimilarity(selectedStmt, t, person);
+      const match = calculateReconciliationSimilarity(selectedStmt, t, person, paymentsByTitle.get(t.id));
       return { title: t, match, person };
     });
 
@@ -2568,7 +2571,7 @@ export const ReconciliationView: React.FC = () => {
     });
 
     return scored;
-  }, [titles, selectedStmt, deferredSearchTitle, counterpartyMap, titleSettlementFilter, titlePeriodMode, titleYearMonth, selectedTitleIds, settledMonthsByTitle]);
+  }, [titles, selectedStmt, deferredSearchTitle, counterpartyMap, titleSettlementFilter, titlePeriodMode, titleYearMonth, selectedTitleIds, settledMonthsByTitle, paymentsByTitle]);
 
   // Bidirecionalidade: se um título for selecionado e nenhum extrato estiver marcado,
   // filtra e ordena os extratos de acordo com a natureza do título (Pagar -> débitos, Receber -> créditos)
@@ -2591,7 +2594,7 @@ export const ReconciliationView: React.FC = () => {
 
     const cp = counterpartyMap.get(selectedTitle.counterpartyId);
     const scored = compatibleStatements.map(s => {
-      const match = calculateReconciliationSimilarity(s, selectedTitle, cp);
+      const match = calculateReconciliationSimilarity(s, selectedTitle, cp, paymentsByTitle.get(selectedTitle.id));
       return { statement: s, match };
     });
 
@@ -2608,7 +2611,7 @@ export const ReconciliationView: React.FC = () => {
     });
 
     return scored;
-  }, [filteredStatements, selectedTitle, selectedStmtId, counterpartyMap]);
+  }, [filteredStatements, selectedTitle, selectedStmtId, counterpartyMap, paymentsByTitle]);
 
   // Controles de limitação para performance fluida e sem travamentos na listagem
   const visibleRankedStatements = useMemo(() => {
@@ -2623,8 +2626,8 @@ export const ReconciliationView: React.FC = () => {
   const currentPairMatch = useMemo(() => {
     if (!selectedStmt || !selectedTitle) return null;
     const cp = counterpartyMap.get(selectedTitle.counterpartyId);
-    return calculateReconciliationSimilarity(selectedStmt, selectedTitle, cp);
-  }, [selectedStmt, selectedTitle, counterpartyMap]);
+    return calculateReconciliationSimilarity(selectedStmt, selectedTitle, cp, paymentsByTitle.get(selectedTitle.id));
+  }, [selectedStmt, selectedTitle, counterpartyMap, paymentsByTitle]);
 
   const currentPairScore = currentPairMatch ? currentPairMatch.score : 0;
 
@@ -3798,7 +3801,7 @@ export const ReconciliationView: React.FC = () => {
 
                               {/* Divergência de centavos com o extrato selecionado */}
                               {selectedStmt && (() => {
-                                const titleBal = t.balancePrincipal > 0 ? t.balancePrincipal : t.originalAmount;
+                                const titleBal = getTitleMatchAmount(t, paymentsByTitle.get(t.id), selectedStmt.amount);
                                 const diff = Math.round((Math.abs(selectedStmt.amount) - titleBal) * 100) / 100;
                                 if (Math.abs(diff) < 0.005) {
                                   return (
@@ -3825,7 +3828,7 @@ export const ReconciliationView: React.FC = () => {
                                   ? 'text-amber-600 dark:text-amber-400 drop-shadow-xs' 
                                   : t.type === 'RECEBER' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                               }`}>
-                                {formatBRL(t.balancePrincipal > 0 ? t.balancePrincipal : t.originalAmount)}
+                                {formatBRL(getTitleMatchAmount(t, paymentsByTitle.get(t.id), selectedStmt?.amount))}
                               </div>
                               <span className="text-[10px] text-slate-500 dark:text-slate-400 block text-right mt-0.5 font-medium">
                                 {t.balancePrincipal > 0 && t.settledPrincipal > 0 
@@ -3956,7 +3959,7 @@ export const ReconciliationView: React.FC = () => {
                               </button>
                             )}
 
-                            {selectedStmt && Math.abs(Math.abs(selectedStmt.amount) - (t.balancePrincipal > 0 ? t.balancePrincipal : t.originalAmount)) < 0.005 && (
+                            {selectedStmt && Math.abs(Math.abs(selectedStmt.amount) - getTitleMatchAmount(t, paymentsByTitle.get(t.id), selectedStmt.amount)) < 0.005 && (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -4552,7 +4555,7 @@ export const ReconciliationView: React.FC = () => {
         chartAccounts={chartAccounts}
         onApplyMatch={(stmt, title) => {
           const stmtAbs = Math.round(Math.abs(Number(stmt.amount) || 0) * 100) / 100;
-          const titleBal = Math.round((title.balancePrincipal > 0 ? title.balancePrincipal : title.originalAmount) * 100) / 100;
+          const titleBal = Math.round(getTitleMatchAmount(title, paymentsByTitle.get(title.id), stmtAbs) * 100) / 100;
           if (Math.abs(stmtAbs - titleBal) >= 0.005) {
             handleOpenReconcileModal(stmt, title);
             setErrorMsg(`Valores divergentes: o extrato (${formatBRL(stmtAbs)}) difere do saldo do título (${formatBRL(titleBal)}). Faça a conferência e defina se a diferença é Tarifa Bancária ou Desconto no modal.`);

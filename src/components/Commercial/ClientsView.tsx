@@ -39,6 +39,8 @@ import { CNPJInputField } from '../Common/CNPJInputField';
 import { validateFiscalDocument } from '../../utils/cnpjValidator';
 import { matchesSearch } from '../../utils/searchUtils';
 import { PremiumSelect } from '../Common/PremiumSelect';
+import { EnderecoFields } from '../Common/EnderecoFields';
+import { enderecoDaReceita } from '../../utils/nfseEndereco';
 import { useIsSimpleMode } from '../../hooks/useViewMode';
 import { Card, PageToolbar, Button, StatCard, TabPills } from '../Common/ui';
 import { TUsers, TUserPlus, TFile, TWallet } from '../Common/tileIcons';
@@ -838,7 +840,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ initialSearch = '' }) 
                       document: receita.formattedCnpj,
                       // A Receita não divulga a rua de alguns CNPJs (empresário individual): nesse caso
                       // não troca um endereço que já tem rua e número por um incompleto.
-                      address: receita.logradouro || !prev.address ? receita.enderecoCompleto || prev.address : prev.address,
+                      address: receita.logradouro || !prev.address ? enderecoDaReceita(receita) || prev.address : prev.address,
                       phone: prev.phone || receita.telefone,
                       email: prev.email || receita.email,
                       notes: prev.notes ? `${prev.notes}\n[CNAE: ${receita.cnaeCodigo} - ${receita.cnaeDescricao}]` : `CNAE: ${receita.cnaeCodigo} - ${receita.cnaeDescricao}. Situação: ${receita.situacaoCadastral}.`
@@ -892,22 +894,11 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ initialSearch = '' }) 
                 </div>
               </div>
 
-              <div>
-                <label className="block font-semibold text-[var(--text-secondary)] mb-1">{simple ? 'Endereço' : 'Endereço Comercial'}</label>
-                <input
-                  type="text"
-                  value={formData.address || ''}
-                  onChange={e => setFormData({ ...formData, address: e.target.value })}
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-primary)] px-3 py-2 focus:outline-none focus:border-amber-400"
-                />
-                {(formData.address || '').trim() && !(formData.address || '').includes(',') ? (
-                  <p className="mt-1.5 text-xs text-[var(--status-warning)] leading-relaxed">
-                    Falta a rua e o número. A Receita não divulga o endereço completo de alguns CNPJs (empresário individual). Digite assim: RUA TAL, 310 - BAIRRO - CIDADE/UF - CEP: 00000-000
-                  </p>
-                ) : (
-                  <p className="mt-1.5 text-xs text-[var(--text-muted)]">Modelo: RUA TAL, 310 - BAIRRO - CIDADE/UF - CEP: 00000-000. É usado nas notas fiscais.</p>
-                )}
-              </div>
+              <EnderecoFields
+                value={formData.address || ''}
+                onChange={address => setFormData(prev => ({ ...prev, address }))}
+                titulo={simple ? 'Endereço' : 'Endereço Comercial'}
+              />
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

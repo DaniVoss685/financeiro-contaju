@@ -21,6 +21,18 @@ const ok = (c: boolean, m: string) => { console.log(`${c ? '  OK ' : '  FALHOU'}
   const e = sim(st(-300, '2026-12-10', 'Pix Fulano'), tt(300, '2026-12-10', 'Conta de luz ENERGISA'));
   ok(d.score > e.score, `mesmo valor: descrição batendo (${d.score}) vale mais que data batendo (${e.score})`);
   ok(b.breakdown.amountScore + b.breakdown.dateScore + b.breakdown.descriptionScore <= 100, 'escala até 100');
+  // Títulos já baixados: a mesma regra vale, comparando com o que foi PAGO
+  const paid = (v: number, due: string, description: string, extra: any = {}) => ({ ...tt(v, due, description), settlementState: 'LIQUIDADO', balancePrincipal: 0, settledPrincipal: v, ...extra });
+  const f = sim(st(-600, '2026-12-10', 'Pix Energisa'), paid(600, '2026-12-10', 'Conta de luz ENERGISA'));
+  ok(f.score >= 90, `baixado, mesmo valor/descrição/data: pontua (${f.score})`);
+  const g = sim(st(-590, '2026-12-20', 'Pix Fulano'), paid(600, '2026-11-01', 'Aluguel'), undefined, [{ amount: 590, date: '2026-12-20' }]);
+  ok(g.breakdown.amountScore === 60 && g.breakdown.dateScore === 15, `baixado com desconto: compara valor e data do pagamento (${g.breakdown.amountScore}/60, ${g.breakdown.dateScore}/15)`);
+  const h = sim(st(-200, '2026-12-10', 'Pix Energisa'), paid(600, '2026-12-10', 'Conta de luz ENERGISA'));
+  ok(!h.isPartialMatch, 'baixado nunca sugere pagamento parcial');
+  const i = sim(st(-600, '2026-12-10', 'Pix Energisa'), paid(600, '2026-12-10', 'ENERGISA', { reconciliationStatus: 'CONCILIADO' }));
+  ok(i.score === 0, 'baixado já conciliado com outro extrato não é oferecido de novo');
+  const j = sim(st(-200, '2026-12-05', 'Pix Fulano'), paid(600, '2026-12-05', 'Aluguel'), undefined, [{ amount: 200, date: '2026-12-05' }, { amount: 400, date: '2026-12-09' }]);
+  ok(j.breakdown.amountScore === 60, `baixado em 2 vezes: reconhece a parcela (${j.breakdown.amountScore}/60)`);
   console.log(failures ? `\n${failures} FALHA(S)` : '\nTUDO CERTO');
   process.exit(failures ? 1 : 0);
 })();

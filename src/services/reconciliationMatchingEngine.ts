@@ -3,7 +3,8 @@ import {
   FinancialTitle, 
   Counterparty, 
   ReconciliationMatchResult, 
-  ReconciliationMatchConfidence 
+  ReconciliationMatchConfidence,
+  Settlement
 } from '../types';
 import { normalizeForSearch } from '../utils/searchUtils';
 
@@ -56,13 +57,53 @@ export function cleanBankDescription(raw: string): { cleaned: string; tokens: st
   return result;
 }
 
+/** Uma baixa já feita: quanto saiu/entrou de fato no banco e em que dia */
+export interface TitlePayment {
+  amount: number;
+  date: string;
+}
+
+/** Baixas válidas (não estornadas) agrupadas por título */
+export function buildPaymentsByTitle(settlements: Settlement[]): Map<string, TitlePayment[]> {
+  const map = new Map<string, TitlePayment[]>();
+  for (const s of settlements) {
+    if (!s || s.isReversed || !s.titleId) continue;
+    const c = s.components;
+    const amount = Number(c?.netFinancialAmount) || 0;
+    if (amount <= 0) continue;
+    const list = map.get(s.titleId) || [];
+    list.push({ amount, date: s.settlementDate });
+    map.set(s.titleId, list);
+  }
+  return map;
+}
+
+/**
+ * Valor do título que deve ser comparado com o extrato.
+ * Em aberto: o saldo. Já baixado: o que foi PAGO (uma das baixas ou a soma, a mais próxima do extrato).
+ * Sem valor de extrato (seleção múltipla), o baixado vale a soma paga.
+ */
+export function getTitleMatchAmount(
+  title: FinancialTitle,
+  payments?: TitlePayment[],
+  statementAmount?: number
+): number {
+  const openAmount = title.balancePrincipal > 0 ? title.balancePrincipal : title.originalAmount;
+  if (title.settlementState !== 'LIQUIDADO' || !payments || payments.length === 0) return openAmount;
+  const total = Math.round(payments.reduce((sum, p) => sum + p.amount, 0) * 100) / 100;
+  if (statementAmount === undefined) return total;
+  const target = Math.abs(statementAmount);
+  return payments.reduce((best, p) => (Math.abs(p.amount - target) < Math.abs(best - target) ? p.amount : best), total);
+}
+
 /**
  * Calcula a similaridade detalhada entre um lançamento do extrato bancário e um título do ERP
  */
 export function calculateReconciliationSimilarity(
   stmt: BankStatementEntry,
   title: FinancialTitle,
-  counterparty?: Counterparty
+  counterparty?: Counterparty,
+  payments?: TitlePayment[]
 ): ReconciliationMatchResult {
   const isStmtDebit = stmt.amount < 0;
   const isTitlePagar = title.type === 'PAGAR';
@@ -72,16 +113,18 @@ export function calculateReconciliationSimilarity(
     return createZeroMatch('Natureza contábil oposta');
   }
 
-  // REGRA ELIMINATÓRIA 2: Título já liquidado (a não ser que já seja o próprio par conciliado)
-  if (title.settlementState === 'LIQUIDADO' && stmt.matchedTitleId !== title.id) {
-    return createZeroMatch('Título já liquidado');
+  // Título já baixado também é pontuado (serve para cruzar com o extrato sem lançar o caixa de novo).
+  // REGRA ELIMINATÓRIA 2: só não pode se ele já foi conciliado com outro lançamento do extrato.
+  const isSettled = title.settlementState === 'LIQUIDADO';
+  if (isSettled && title.reconciliationStatus === 'CONCILIADO' && stmt.matchedTitleId !== title.id) {
+    return createZeroMatch('Título já conciliado');
   }
 
   // =========================================================================
   // 1. CRITÉRIO VALOR (0 a 60 pontos) — o mais importante: valor parecido já indica forte que é o mesmo
   // =========================================================================
   const stmtAbsAmount = Math.abs(stmt.amount);
-  const targetTitleAmount = title.balancePrincipal > 0 ? title.balancePrincipal : title.originalAmount;
+  const targetTitleAmount = getTitleMatchAmount(title, payments, stmtAbsAmount);
   const diffAmount = Math.abs(stmtAbsAmount - targetTitleAmount);
 
   let amountScore = 0;
@@ -124,7 +167,11 @@ export function calculateReconciliationSimilarity(
 
   const diffDaysDue = Math.abs(stmtDateMs - dueDateMs) / (1000 * 3600 * 24);
   const diffDaysCash = Math.abs(stmtDateMs - cashDateMs) / (1000 * 3600 * 24);
-  const minDayDiff = Math.min(diffDaysDue, diffDaysCash);
+  // Título baixado: o dia do pagamento é o que mais importa para bater com o extrato
+  const paidDays = isSettled
+    ? (payments || []).map(p => Math.abs(stmtDateMs - new Date(p.date).getTime()) / (1000 * 3600 * 24)).filter(n => !isNaN(n))
+    : [];
+  const minDayDiff = Math.min(diffDaysDue, diffDaysCash, ...paidDays);
 
   let dateScore = 0;
   let dateSummary = '';
@@ -255,7 +302,7 @@ export function calculateReconciliationSimilarity(
   let remainingBalanceEstimated: number | undefined = undefined;
 
   // Se o extrato for menor que o saldo do título, e favorecido/documento ou descrição baterem bem
-  if (stmtAbsAmount < targetTitleAmount - 0.005 && targetTitleAmount > 0) {
+  if (!isSettled && stmtAbsAmount < targetTitleAmount - 0.005 && targetTitleAmount > 0) {
     const pct = Math.round((stmtAbsAmount / targetTitleAmount) * 100);
     const hasStrongIdentity = isBoletoMatched || descriptionScore >= 20;
 

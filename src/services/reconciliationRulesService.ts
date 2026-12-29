@@ -373,9 +373,9 @@ export function generateReconciliationDiagnostics(
           breakdown: match.breakdown,
           primaryReason: `Sugestão identificada com ${match.score}% de similaridade com o título ${suggestedTitle.titleNumber} (${cp?.name || suggestedTitle.description}).`,
           detailedReasons: [
-            `Pontuação de Valor: ${match.breakdown.amountScore}/50 (${match.breakdown.amountSummary})`,
-            `Pontuação de Data: ${match.breakdown.dateScore}/30 (${match.breakdown.dateSummary})`,
-            `Pontuação de Descrição/Favorecido: ${match.breakdown.descriptionScore}/20 (${match.breakdown.descriptionSummary})`
+            `Pontuação de Valor: ${match.breakdown.amountScore}/60 (${match.breakdown.amountSummary})`,
+            `Pontuação de Data: ${match.breakdown.dateScore}/15 (${match.breakdown.dateSummary})`,
+            `Pontuação de Descrição/Favorecido: ${match.breakdown.descriptionScore}/25 (${match.breakdown.descriptionSummary})`
           ],
           suggestedAction: 'CONCILIAR_MANUAL',
           actionNote: 'Pode ser conciliado em lote através do botão "Conciliar Sugestões em Lote".'
@@ -456,9 +456,9 @@ export function generateReconciliationDiagnostics(
       const detailedReasons: string[] = [
         `Score alcançado: ${bestCandidate.score}% (limiar de aprovação automática: ${toleranceThreshold}%)`,
         `Candidato mais próximo: Título ${bestCandidate.title.titleNumber} (${bestCandidate.cp?.name || bestCandidate.title.description})`,
-        `Critério Valor: ${bestCandidate.breakdown.amountScore}/50 (${bestCandidate.breakdown.amountSummary})`,
-        `Critério Data: ${bestCandidate.breakdown.dateScore}/30 (${bestCandidate.breakdown.dateSummary})`,
-        `Critério Descrição: ${bestCandidate.breakdown.descriptionScore}/20 (${bestCandidate.breakdown.descriptionSummary})`
+        `Critério Valor: ${bestCandidate.breakdown.amountScore}/60 (${bestCandidate.breakdown.amountSummary})`,
+        `Critério Data: ${bestCandidate.breakdown.dateScore}/15 (${bestCandidate.breakdown.dateSummary})`,
+        `Critério Descrição: ${bestCandidate.breakdown.descriptionScore}/25 (${bestCandidate.breakdown.descriptionSummary})`
       ];
 
       const suggestedAction = bestCandidate.score >= 50 ? 'AJUSTAR_TOLERANCIA' : 'CRIAR_REGRA_DE_PARA';

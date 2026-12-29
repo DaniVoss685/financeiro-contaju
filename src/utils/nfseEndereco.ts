@@ -18,48 +18,134 @@ export const cepPontuado = (c: string) => {
   return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
 };
 
+export const UFS = ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'];
+
+/** Os campos do endereço como aparecem no cadastro do cliente. No banco continua sendo um texto só. */
+export interface EnderecoCampos {
+  logradouro: string;
+  numero: string;
+  complemento: string;
+  bairro: string;
+  cidade: string;
+  uf: string;
+  cep: string;
+}
+
+export const camposVazios = (): EnderecoCampos => ({ logradouro: '', numero: '', complemento: '', bairro: '', cidade: '', uf: '', cep: '' });
+
+const PARECE_RUA = /^(rua|r\.|avenida|av\.?|travessa|tv\.|alameda|al\.|rodovia|rod\.|estrada|pra[çc]a|fazenda|s[ií]tio|ch[áa]cara)(\s|$)/i;
+
+/** Palavras e números do texto, para conferir que a separação não deixou nada para trás. */
+const pedacos = (t: string) => t.toLowerCase().replace(/(\d)[.\-](?=\d)/g, '$1').split(/[^a-z0-9à-ú]+/).filter(p => p && p !== 'cep');
+
 /**
- * Separa o endereço digitado em um campo só no cadastro do cliente. Formato esperado (o mesmo que a
- * consulta de CNPJ grava): "RUA TAL, 310 - COMPLEMENTO - BAIRRO - CIDADE/UF - CEP: 00000-000".
- * Partes que faltam ficam vazias; é só um palpite para poupar digitação e a pessoa confere na tela.
+ * Separa o endereço guardado em um texto só. Entende o formato da consulta de CNPJ
+ * ("RUA TAL, 310 - COMPLEMENTO - BAIRRO - CIDADE/UF - CEP: 00000-000") e o das planilhas antigas
+ * ("RUA TAL, 310 - BAIRRO - CIDADE - 00000-000"). Se não der para separar sem perder informação,
+ * devolve tudo na rua, para a pessoa organizar.
+ */
+export function separarEndereco(texto: string | undefined): EnderecoCampos {
+  const t = (texto || '').trim();
+  const r = camposVazios();
+  if (!t) return r;
+  const resto: string[] = [];
+  let temCep = false;
+
+  for (const parte of t.split(/\s+-\s+/).map(p => p.trim()).filter(Boolean)) {
+    let m: RegExpExecArray | null;
+    if ((m = /^CEP\s*:?\s*([\d.\- ]*)$/i.exec(parte)) || (m = /^(\d{5}-?\d{3})$/.exec(parte))) {
+      r.cep = cepPontuado(m[1]);
+      temCep = true;
+    } else if ((m = /^CIDADE:\s*(.*)$/i.exec(parte))) r.cidade = m[1];
+    else if ((m = /^Bairro:\s*(.*)$/i.exec(parte))) r.bairro = m[1];
+    else if ((m = /^Compl\.\s*(.*)$/i.exec(parte))) r.complemento = m[1];
+    else if ((m = /^Nº\s*(.*)$/i.exec(parte))) r.numero = m[1];
+    else if ((m = /^([^,/]+)\/([A-Za-z]{2})$/.exec(parte))) { r.cidade = m[1].trim(); r.uf = m[2].toUpperCase(); }
+    // "Bairro, Cidade/SP" ou "Rua X, 10, Centro, Cidade/MG"
+    else if ((m = /^(.*),\s*([^,/]+)\/([A-Za-z]{2})$/.exec(parte))) { resto.push(m[1].trim()); r.cidade = m[2].trim(); r.uf = m[3].toUpperCase(); }
+    else resto.push(parte);
+  }
+
+  // "... - Cidade - MG"
+  if (!r.cidade && resto.length >= 2 && UFS.includes(resto[resto.length - 1].toUpperCase())) {
+    r.uf = resto.pop()!.toUpperCase();
+    const antes = resto.pop()!;
+    const m = /^(.*),\s*([^,]+)$/.exec(antes);
+    if (m) { resto.push(m[1].trim()); r.cidade = m[2].trim(); } else r.cidade = antes;
+  }
+  // Planilha antiga: "Rua, 10 - Bairro - Cidade - CEP" (sem UF)
+  if (!r.cidade && !r.bairro && temCep && resto.length >= 3) r.cidade = resto.pop()!;
+
+  if (resto.length) {
+    const comVirgula = /^(.*?),\s*([^,\s]+)\s*(.*)$/.exec(resto[0]);
+    let extras: string[];
+    if (comVirgula) {
+      r.logradouro = comVirgula[1].trim();
+      r.numero = comVirgula[2].trim();
+      extras = [comVirgula[3].replace(/^[,\s]+/, '').trim(), ...resto.slice(1)].filter(Boolean);
+    } else {
+      const soBairro = resto.length === 1 && !r.bairro && !PARECE_RUA.test(resto[0]) && Boolean(r.cidade || temCep);
+      if (!soBairro) r.logradouro = resto[0];
+      extras = soBairro ? resto : resto.slice(1);
+    }
+    if (extras.length) {
+      if (!r.bairro) r.bairro = extras.pop()!;
+      if (extras.length) r.complemento = [r.complemento, ...extras].filter(Boolean).join(' - ');
+    }
+  }
+
+  const sobrou = pedacos(Object.values(r).join(' '));
+  const perdeu = pedacos(t).some(p => !['bairro', 'cidade', 'compl', 'nº', 'n'].includes(p) && !sobrou.includes(p));
+  return perdeu ? { ...camposVazios(), logradouro: t } : r;
+}
+
+/** Monta o texto único a partir dos campos (o caminho de volta de separarEndereco). */
+export function juntarEndereco(c: EnderecoCampos): string {
+  // " - " e vírgula separam os campos no texto: dentro de um campo viram outra coisa
+  const limpo = (v: string) => (v || '').replace(/\s+/g, ' ').replace(/ - /g, ' – ').trim();
+  const rua = limpo(c.logradouro).replace(/\s*,\s*/g, ' ');
+  const numero = limpo(c.numero).replace(/[\s,]+/g, '');
+  const complemento = limpo(c.complemento);
+  const bairro = limpo(c.bairro);
+  const cidade = limpo(c.cidade).replace(/[,/]/g, ' ').trim();
+  const cep = cepPontuado(c.cep);
+  // Cidade sem UF só se entende sozinha no formato das planilhas (rua + bairro + CEP)
+  const cidadeSolta = cep.replace(/\D/g, '').length === 8 && Boolean(rua && bairro);
+  return [
+    rua && `${rua}, ${numero || 'S/N'}`,
+    !rua && numero && numero !== 'S/N' && `Nº ${numero}`,
+    complemento && (rua && bairro && cidade ? complemento : `Compl. ${complemento}`),
+    bairro && (rua ? bairro : `Bairro: ${bairro}`),
+    cidade && (c.uf ? `${cidade}/${c.uf}` : cidadeSolta ? cidade : `CIDADE: ${cidade}`),
+    cep && `CEP: ${cep}`
+  ].filter(Boolean).join(' - ');
+}
+
+/** Texto do endereço a partir das partes que a consulta de CNPJ devolve. */
+export function enderecoDaReceita(r: { logradouro?: string; numero?: string; complemento?: string; bairro?: string; municipio?: string; uf?: string; cep?: string }): string {
+  return juntarEndereco({
+    logradouro: r.logradouro || '',
+    numero: r.logradouro ? r.numero || '' : '',
+    complemento: r.complemento || '',
+    bairro: r.bairro || '',
+    cidade: r.municipio || '',
+    uf: r.uf || '',
+    cep: r.cep || ''
+  });
+}
+
+/**
+ * Separa o endereço do cadastro para a NFS-e. É só um palpite para poupar digitação
+ * e a pessoa confere na tela.
  */
 export function endereçoDoCadastro(texto: string | undefined): Partial<EnderecoNfse> {
-  const t = (texto || '').trim();
-  if (!t) return {};
+  const c = separarEndereco(texto);
   const r: Partial<EnderecoNfse> = {};
-  let partes = t.split(/\s+-\s+/).map(p => p.trim()).filter(Boolean);
-
-  // CEP (pode vir como "CEP: 38280-000" ou solto)
-  const iCep = partes.findIndex(p => /(\d{5})-?(\d{3})/.test(p));
-  if (iCep >= 0) {
-    const m = /(\d{5})-?(\d{3})/.exec(partes[iCep]);
-    if (m) r.cep = `${m[1]}${m[2]}`;
-    partes = partes.filter((_, i) => i !== iCep);
-  }
-  // Cidade/UF
-  const iCid = partes.findIndex(p => /^[^/,]+\/[A-Za-z]{2}$/.test(p));
-  if (iCid >= 0) partes = partes.filter((_, i) => i !== iCid);
-
-  if (partes.length === 0) return r;
-  const virgula = /^(.*?),\s*([^,\s]+)\s*(.*)$/.exec(partes[0]);
-  if (virgula) {
-    // "RUA TAL, 310 [resto]" + (complemento...) + bairro
-    r.logradouro = virgula[1].trim();
-    r.numero = virgula[2].trim();
-    const resto = [virgula[3].replace(/^[,\s]+/, '').trim(), ...partes.slice(1)].filter(Boolean);
-    if (resto.length === 1) r.bairro = resto[0];
-    else if (resto.length >= 2) {
-      r.bairro = resto[resto.length - 1];
-      r.complemento = resto.slice(0, -1).join(' - ');
-    }
-  } else if (partes.length === 1) {
-    // Só uma parte sem vírgula: é o bairro (a Receita não divulgou a rua de alguns CNPJs).
-    r.bairro = partes[0];
-  } else {
-    r.logradouro = partes[0];
-    r.bairro = partes[partes.length - 1];
-    if (partes.length > 2) r.complemento = partes.slice(1, -1).join(' - ');
-  }
+  if (c.cep) r.cep = c.cep.replace(/\D/g, '');
+  if (c.logradouro) r.logradouro = c.logradouro;
+  if (c.numero) r.numero = c.numero;
+  if (c.complemento) r.complemento = c.complemento;
+  if (c.bairro) r.bairro = c.bairro;
   return r;
 }
 
