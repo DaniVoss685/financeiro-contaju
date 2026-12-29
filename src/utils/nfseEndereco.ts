@@ -141,7 +141,9 @@ export function enderecoDaReceita(r: { logradouro?: string; numero?: string; com
 export function endereçoDoCadastro(texto: string | undefined): Partial<EnderecoNfse> {
   const c = separarEndereco(texto);
   const r: Partial<EnderecoNfse> = {};
-  if (c.cep) r.cep = c.cep.replace(/\D/g, '');
+  // Mesmo quando o texto não dá para separar, o CEP é aproveitado
+  const cep = c.cep || /\b\d{5}-?\d{3}\b/.exec(texto || '')?.[0] || '';
+  if (cep) r.cep = cep.replace(/\D/g, '');
   if (c.logradouro) r.logradouro = c.logradouro;
   if (c.numero) r.numero = c.numero;
   if (c.complemento) r.complemento = c.complemento;

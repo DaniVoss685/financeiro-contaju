@@ -79,6 +79,23 @@ export function buildPaymentsByTitle(settlements: Settlement[]): Map<string, Tit
 }
 
 /**
+ * Baixas que ESTA conciliação criou (marcadas com o FITID ou a descrição do extrato).
+ * Lista vazia = o extrato só foi vinculado a um pagamento que já existia; desfazer não pode estornar nada.
+ */
+export function getSettlementsFromStatement(
+  stmt: BankStatementEntry,
+  titleId: string,
+  settlements: Settlement[]
+): Settlement[] {
+  return settlements.filter(s => {
+    if (!s || s.isReversed || s.titleId !== titleId) return false;
+    if (stmt.fitId && String(s.voucherRef || '').split(';').includes(stmt.fitId)) return true;
+    const notes = s.notes || '';
+    return /concilia/i.test(notes) && Boolean(stmt.description) && notes.includes(stmt.description);
+  });
+}
+
+/**
  * Valor do título que deve ser comparado com o extrato.
  * Em aberto: o saldo. Já baixado: o que foi PAGO (uma das baixas ou a soma, a mais próxima do extrato).
  * Sem valor de extrato (seleção múltipla), o baixado vale a soma paga.

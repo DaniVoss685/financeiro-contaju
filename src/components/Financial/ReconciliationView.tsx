@@ -50,7 +50,7 @@ import { FinancialEngine, formatBRL, formatDateBR, getFilteredChartAccounts, for
 import { parseOFX, parseOFXFull } from '../../utils/ofxParser';
 import { parseBankStatementPdf } from '../../utils/bankStatementPdfParser';
 import { dedupeIncoming, addImportLog, getImportLog, periodOf, coverageOf, nextDay } from '../../utils/statementImport';
-import { calculateReconciliationSimilarity, buildPaymentsByTitle, getTitleMatchAmount } from '../../services/reconciliationMatchingEngine';
+import { calculateReconciliationSimilarity, buildPaymentsByTitle, getTitleMatchAmount, getSettlementsFromStatement } from '../../services/reconciliationMatchingEngine';
 import { normalizeForSearch, matchesSearch } from '../../utils/searchUtils';
 import { SearchableSelect, SelectOption } from '../Common/SearchableSelect';
 import { ReconciliationRulesModal } from './ReconciliationRulesModal';
@@ -1096,25 +1096,36 @@ export const ReconciliationView: React.FC = () => {
     }
   };
 
+  // A janela de desfazer avisa se haverá estorno (baixa criada pela conciliação) ou só a quebra do vínculo
+  const unreconcileReopens = Boolean(
+    unreconcileModal?.stmt?.matchedTitleId &&
+    getSettlementsFromStatement(unreconcileModal.stmt, unreconcileModal.stmt.matchedTitleId, storage.getSettlements()).length > 0
+  );
+
   // Opção 2: Desconciliação / Estorno Seguro (Undo/Rollback)
   const handleUnreconcileConfirm = () => {
     if (!unreconcileModal || !unreconcileModal.stmt) return;
     const stmt = unreconcileModal.stmt;
     try {
       let revertedTitleNumber = '';
+      let reopened = false;
       if (stmt.matchedTitleId) {
         const currentTitles = storage.getTitles();
         const matchedTitle = currentTitles.find(t => t.id === stmt.matchedTitleId);
         if (matchedTitle) {
           revertedTitleNumber = matchedTitle.titleNumber;
-          // Se o título foi liquidado/baixado, reabre o título restaurando o saldo contábil
-          if (matchedTitle.settlementState === 'LIQUIDADO' || matchedTitle.settledPrincipal > 0) {
+          // Só reabre se a baixa nasceu desta conciliação. Pagamento lançado antes (na mão) fica como está.
+          if (getSettlementsFromStatement(stmt, matchedTitle.id, storage.getSettlements()).length > 0) {
             FinancialEngine.reopenTitleToOpen(matchedTitle.id, `Desconciliação bancária do extrato "${stmt.description}"`);
+            reopened = true;
           } else {
             // Se o título já era aberto ou apenas vinculado, desmarca reconciliationStatus
             const updated = currentTitles.map(t => t.id === matchedTitle.id ? {
               ...t,
               reconciliationStatus: 'PENDENTE' as const,
+              reconciledViaBank: false,
+              reconciledAt: undefined,
+              reconciliationNote: undefined,
               updatedAt: new Date().toISOString()
             } : t);
             storage.saveTitles(updated);
@@ -1143,7 +1154,7 @@ export const ReconciliationView: React.FC = () => {
         details: `Desconciliação realizada: Extrato "${stmt.description}" (${formatBRL(stmt.amount)}) desvinculado${revertedTitleNumber ? ` do título ${revertedTitleNumber}` : ''}.`
       });
 
-      setSuccessMsg(`✓ Sucesso! Lançamento "${stmt.description}" foi desconciliado${revertedTitleNumber ? ` e o título ${revertedTitleNumber} foi reaberto no financeiro` : ''}.`);
+      setSuccessMsg(`✓ Sucesso! Lançamento "${stmt.description}" foi desconciliado${!revertedTitleNumber ? '' : reopened ? ` e o título ${revertedTitleNumber} foi reaberto no financeiro` : `. O pagamento do título ${revertedTitleNumber} continua lançado`}.`);
       setUnreconcileModal(null);
       setRefreshKey(k => k + 1);
     } catch (err: any) {
@@ -1887,7 +1898,7 @@ export const ReconciliationView: React.FC = () => {
       if (selectedStmts.length > 1 && selectedTitles.length === 1) {
         const t = selectedTitles[0];
         const bal = t.balancePrincipal > 0 ? t.balancePrincipal : t.originalAmount;
-        if (totalStmtsAmount <= bal + 0.005) {
+        if (t.settlementState !== 'LIQUIDADO' && totalStmtsAmount <= bal + 0.005) {
           executeMultiBatchReconcile();
           return;
         }
@@ -4577,20 +4588,20 @@ export const ReconciliationView: React.FC = () => {
                 <RotateCcw className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="font-bold text-base text-slate-900 dark:text-white">Desfazer Conciliação</h3>
-                <p className="text-xs text-slate-500">Estorno Contábil e Restauração de Saldo</p>
+                <h3 className="font-bold text-base text-[var(--text-primary)]">Desfazer Conciliação</h3>
+                <p className="text-xs text-[var(--text-muted)]">{unreconcileReopens || !unreconcileModal.stmt.matchedTitleId ? 'Estorno Contábil e Restauração de Saldo' : 'Só remove o vínculo com o extrato'}</p>
               </div>
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
               Você tem certeza que deseja desconciliar o lançamento do extrato{' '}
-              <strong className="text-slate-900 dark:text-white font-semibold">"{unreconcileModal.stmt.description}"</strong> no valor de{' '}
+              <strong className="text-[var(--text-primary)] font-semibold">"{unreconcileModal.stmt.description}"</strong> no valor de{' '}
               <strong className="text-amber-500 font-mono font-bold">{formatBRL(Math.abs(unreconcileModal.stmt.amount))}</strong>?
             </p>
 
             {unreconcileModal.matchedTitle ? (
               <div className="p-3 bg-slate-50 dark:bg-[#1b1b20] rounded-xl border border-slate-200 dark:border-[#26262b] space-y-1">
-                <span className="text-[10px] text-slate-500 uppercase font-bold block">Título Vinculado a Estornar/Reabrir:</span>
+                <span className="text-[10px] text-slate-500 uppercase font-bold block">{unreconcileReopens ? 'Título Vinculado a Estornar/Reabrir:' : 'Título Vinculado:'}</span>
                 <div className="flex justify-between items-center text-xs">
                   <span className="font-bold text-slate-900 dark:text-white truncate max-w-[240px]">
                     {unreconcileModal.matchedTitle.titleNumber} - {unreconcileModal.matchedTitle.description}
@@ -4600,7 +4611,9 @@ export const ReconciliationView: React.FC = () => {
                   </span>
                 </div>
                 <p className="text-[11px] text-amber-600 dark:text-amber-400">
-                  A baixa financeira será estornada, o saldo bancário da conta será recomposto e o título voltará para o status "EM ABERTO".
+                  {unreconcileReopens
+                    ? 'A baixa financeira será estornada, o saldo bancário da conta será recomposto e o título voltará para o status "EM ABERTO".'
+                    : 'Só o vínculo com o extrato é desfeito. O pagamento que já estava lançado continua, e o saldo não muda.'}
                 </p>
               </div>
             ) : (

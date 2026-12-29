@@ -104,7 +104,7 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
       const titleBal = getTitleMatchAmount(singleTitle, paymentsByTitle.get(singleTitle.id), singleStmt.amount);
       const stmtAbs = Math.round(Math.abs(Number(singleStmt.amount) || 0) * 100) / 100;
       
-      const canPartial = stmtAbs < titleBal - 0.005;
+      const canPartial = singleTitle.settlementState !== 'LIQUIDADO' && stmtAbs < titleBal - 0.005;
       const shouldBePartial = Boolean(initialPartialMode && canPartial);
 
       setAdjPrincipal(shouldBePartial ? stmtAbs : titleBal);
@@ -638,7 +638,14 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
                 </span>
               </p>
 
-              {!isMultiSelection && (
+              {!isMultiSelection && singleTitle?.settlementState === 'LIQUIDADO' && (
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  Este lançamento já está baixado por <strong>{formatBRL(currentTitleBalance)}</strong>. Conciliar um baixado só vincula ao extrato, por isso os valores precisam ser iguais.
+                  Para acertar, estorne o {singleTitle.type === 'PAGAR' ? 'pagamento em Contas a Pagar' : 'recebimento em Contas a Receber'} e concilie de novo.
+                </p>
+              )}
+
+              {!isMultiSelection && singleTitle?.settlementState !== 'LIQUIDADO' && (
                 <div className="flex flex-wrap items-center gap-2">
                   {canPartialSettlement && (
                     <button
@@ -694,7 +701,7 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
                 </div>
               )}
 
-              {!isMultiSelection && singleTitle && futureOpenTitles.length === 0 && (
+              {!isMultiSelection && singleTitle && singleTitle.settlementState !== 'LIQUIDADO' && futureOpenTitles.length === 0 && (
                 <p className="flex items-start gap-2 text-[11px] text-[var(--text-secondary)] leading-relaxed">
                   <Calendar className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                   <span>
@@ -1170,7 +1177,9 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
                 <Lock className="w-4 h-4 text-rose-500" />
                 {!isMultiSelection && !singleTitle
                   ? 'Escolha um título para conciliar.'
-                  : <>Conciliação bloqueada: diferença de {formatBRL(Math.abs(isMultiSelection ? multiDifference : differenceToStatement))}. Marque "Pagamento Parcial" ou informe Desconto/Acréscimo.</>}
+                  : !isMultiSelection && singleTitle?.settlementState === 'LIQUIDADO'
+                    ? `Conciliação bloqueada: o valor já baixado é diferente do extrato em ${formatBRL(Math.abs(differenceToStatement))}.`
+                    : <>Conciliação bloqueada: diferença de {formatBRL(Math.abs(isMultiSelection ? multiDifference : differenceToStatement))}. Marque "Pagamento Parcial" ou informe Desconto/Acréscimo.</>}
               </span>
             )}
           </div>
@@ -1209,7 +1218,7 @@ export const ReconciliationFloatingModal: React.FC<ReconciliationFloatingModalPr
               ) : (
                 <>
                   <Lock className="w-4 h-4 text-rose-500 stroke-[2.5]" />
-                  <span>{!isMultiSelection && !singleTitle ? 'ESCOLHA UM TÍTULO' : 'CONCILIAÇÃO BLOQUEADA (MARQUE PARCIAL OU AJUSTE VALORES)'}</span>
+                  <span>{!isMultiSelection && !singleTitle ? 'ESCOLHA UM TÍTULO' : !isMultiSelection && singleTitle?.settlementState === 'LIQUIDADO' ? 'CONCILIAÇÃO BLOQUEADA' : 'CONCILIAÇÃO BLOQUEADA (MARQUE PARCIAL OU AJUSTE VALORES)'}</span>
                 </>
               )}
             </button>

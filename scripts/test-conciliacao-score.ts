@@ -33,6 +33,13 @@ const ok = (c: boolean, m: string) => { console.log(`${c ? '  OK ' : '  FALHOU'}
   ok(i.score === 0, 'baixado já conciliado com outro extrato não é oferecido de novo');
   const j = sim(st(-200, '2026-12-05', 'Pix Fulano'), paid(600, '2026-12-05', 'Aluguel'), undefined, [{ amount: 200, date: '2026-12-05' }, { amount: 400, date: '2026-12-09' }]);
   ok(j.breakdown.amountScore === 60, `baixado em 2 vezes: reconhece a parcela (${j.breakdown.amountScore}/60)`);
+  // Desfazer: só estorna o que a própria conciliação lançou
+  const { getSettlementsFromStatement } = await import('../src/services/reconciliationMatchingEngine');
+  const ex = { ...st(-590, '2026-12-20', 'Pix Energisa'), fitId: 'F1' };
+  const baixa = (extra: any) => [{ id: 'x', titleId: 't', isReversed: false, ...extra }] as any;
+  ok(getSettlementsFromStatement(ex, 't', baixa({ notes: 'Pago na mão', voucherRef: 'REC-1' })).length === 0, 'desfazer: pagamento lançado na mão não é estornado');
+  ok(getSettlementsFromStatement(ex, 't', baixa({ voucherRef: 'F1' })).length === 1, 'desfazer: baixa da conciliação (FITID) é estornada');
+  ok(getSettlementsFromStatement(ex, 't', baixa({ notes: 'Baixa via Conciliação Bancária Extrato (Pix Energisa)' })).length === 1, 'desfazer: baixa da conciliação (descrição) é estornada');
   console.log(failures ? `\n${failures} FALHA(S)` : '\nTUDO CERTO');
   process.exit(failures ? 1 : 0);
 })();
