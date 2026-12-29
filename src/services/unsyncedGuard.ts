@@ -198,6 +198,10 @@ export function lastSyncOk(): string {
 }
 
 // ------------------------------ reenvio ------------------------------
+// Recusas que são só de cadastro de apoio (não são lançamentos do cliente)
+export const SUPPORT_ERRORS = /^(Empresas|Usuários|Plano de Contas|Regras de Conciliação|Logs de Auditoria|Planos Orçamentários|Fechamentos de Período|Fechamentos de Saldo|Contagens do caixa):/;
+// Quando o banco RECUSOU (não é falta de rede), repetir a cada 10 s só gera milhares de pedidos iguais: espera 2 minutos
+let nextAutoFlush = 0;
 /** Tenta enviar tudo o que está só neste aparelho. Devolve true quando a nuvem ficou em dia. */
 export async function flushUnsynced(): Promise<boolean> {
   if (flushing) return false;
@@ -224,16 +228,17 @@ export async function flushUnsynced(): Promise<boolean> {
     }
     // Cadastros de apoio (empresa, usuários, plano de contas, regras, auditoria) não são lançamentos do cliente:
     // se só eles recusarem, os lançamentos já estão na nuvem e o aviso não deve ficar preso.
-    const SUPPORT = /^(Empresas|Usuários|Plano de Contas|Regras de Conciliação|Logs de Auditoria|Planos Orçamentários|Fechamentos de Período|Fechamentos de Saldo|Contagens do caixa):/;
     lastFlushErrors = res.errors || [];
-    const onlySupportFailed = !res.success && lastFlushErrors.length > 0 && lastFlushErrors.every(e => SUPPORT.test(e));
+    const onlySupportFailed = !res.success && lastFlushErrors.length > 0 && lastFlushErrors.every(e => SUPPORT_ERRORS.test(e));
     if (res.success || onlySupportFailed) {
       setSessionExpired(false);
       clearDirty();
       clearStash();
       markSyncedOk();
+      nextAutoFlush = 0;
       return true;
     }
+    if (lastFlushErrors.some(e => /recusado\(s\) pelo banco/.test(e))) nextAutoFlush = Date.now() + 120000;
     return false;
   } catch {
     return false;
@@ -261,7 +266,7 @@ export function startSyncWatch(): void {
       setSessionExpired(false);
       const { storage } = await import('./storageService');
       if (!storage.isHydratedFromCloud()) { void storage.ensureCloudSync(); return; }
-      if (hasUnsynced()) void flushUnsynced();
+      if (hasUnsynced() && Date.now() >= nextAutoFlush) void flushUnsynced();
     } catch { /* sem rede: tenta de novo no próximo ciclo */ }
   };
   const tick = () => { if (document.visibilityState === 'visible') void check(); };

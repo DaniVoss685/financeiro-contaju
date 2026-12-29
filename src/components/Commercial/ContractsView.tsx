@@ -296,12 +296,23 @@ export const ContractsView: React.FC<ContractsViewProps> = ({ onOpenBillingModal
     };
   }, [formData.contractType, formData.isRecurring, formData.autoGenerateFutureMonths, formData.futureMonthsCount, formData.monthlyTotal, effectiveStartComp]);
 
+  // Sorteia um número que ainda não existe (antes podia repetir, e o banco recusa contrato com número repetido)
+  const nextContractNumber = (): string => {
+    const used = new Set(storage.getContracts().map(c => c.contractNumber));
+    const year = new Date().getFullYear();
+    for (let i = 0; i < 300; i++) {
+      const n = `CTR-${year}-${Math.floor(Math.random() * 900 + 100)}`;
+      if (!used.has(n)) return n;
+    }
+    return `CTR-${year}-${Date.now().toString().slice(-6)}`;
+  };
+
   const handleOpenNew = () => {
     setEditingContract(null);
     setShowAdjustmentForm(false);
     setContractModalTab('FORM');
     setFormData({
-      contractNumber: `CTR-${new Date().getFullYear()}-${Math.floor(Math.random() * 900 + 100)}`,
+      contractNumber: nextContractNumber(),
       customerId: '',
       description: simple ? '' : 'Honorários Contábeis e Fiscais',
       startDate: new Date().toISOString().split('T')[0],

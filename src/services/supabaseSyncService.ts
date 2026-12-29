@@ -25,7 +25,7 @@ import {
   ImprovementRequest
 } from '../types';
 import { ConflictResolutionEngine } from './conflictResolutionEngine';
-import { markSyncedOk, readCloudIds, writeCloudIds, writeDeletedIds, TABLE_TO_KEY } from './unsyncedGuard';
+import { markDirty, SUPPORT_ERRORS, markSyncedOk, readCloudIds, writeCloudIds, writeDeletedIds, TABLE_TO_KEY } from './unsyncedGuard';
 
 const DELETED_RECORDS_TABLE = 'contaju_deleted_records';
 import { OfflineSyncService } from './offlineSyncService';
@@ -1123,6 +1123,8 @@ class SupabaseSyncService {
       }
 
       if (errors.length > 0) {
+        // Lançamento recusado nunca mais fica em silêncio: marca como pendente (o aviso aparece e o envio é refeito)
+        if (errors.some(e => !SUPPORT_ERRORS.test(e))) markDirty('recusado_pelo_banco');
         return {
           success: false,
           message: `Sincronização parcial com o Supabase: ${stats.totalRecords} registros enviados, mas houveram ${errors.length} erro(s).`,
@@ -1529,7 +1531,7 @@ class SupabaseSyncService {
     if (!client || titles.length === 0) return { success: false, error: 'Supabase não conectado ou lista vazia' };
     try {
       // Só o que mudou desde o último envio (antes, cada gravação reenviava todos os títulos)
-      const { changed, mark } = this.deltaOf(CONTAJU_TABLES.TITLES, titles.map(mapTitleToDb));
+      const { changed, mark } = this.deltaOf(CONTAJU_TABLES.TITLES, await this.fixCompanyId(client, CONTAJU_TABLES.TITLES, titles.map(mapTitleToDb)));
       const chunks = this.chunkArray(changed, 100);
       for (const chunkItems of chunks) {
         let payload = chunkItems.map(c => c.row);
@@ -1537,6 +1539,8 @@ class SupabaseSyncService {
         if (error && (error as any).code === '23503') {
           // Alguma venda ligada ao título ainda não existe na nuvem (o título chegou antes da venda):
           // sobe a venda primeiro (ela existe neste aparelho) e grava o título JÁ ligado a ela.
+          const contractIds = Array.from(new Set(payload.map((p: any) => p.contract_id).filter(Boolean))) as string[];
+          for (const cid of contractIds) await this.ensureContractInCloud(client, cid);
           const saleIds = Array.from(new Set(payload.map((p: any) => p.sale_id).filter(Boolean))) as string[];
           let known = new Set<string>();
           if (saleIds.length > 0) {
@@ -2356,6 +2360,45 @@ class SupabaseSyncService {
     }
   }
 
+  /** Garante que o contrato deste aparelho exista na nuvem (sobe o contrato se faltar). */
+  private async ensureContractInCloud(client: any, id: string): Promise<boolean> {
+    try {
+      const cacheOrg = localStorage.getItem('contaju_cache_org');
+      if (!getTabOrg() || (cacheOrg && cacheOrg !== getTabOrg())) return false;
+      if (this.sigMap(CONTAJU_TABLES.CONTRACTS).has(id)) return true;
+      const contract = storage.getContracts().find(c => c.id === id);
+      if (!contract) return false;
+      return await this.pushDelta(client, CONTAJU_TABLES.CONTRACTS, [mapContractToDb(contract)], 'Contratos', []);
+    } catch {
+      return false;
+    }
+  }
+
+  // Cadastros "empresa" que existem na nuvem, por empresa logada
+  private companyIds = new Map<string, Set<string>>();
+
+  /**
+   * As telas carimbam contratos e lançamentos com o código de empresa antigo 'comp-1', que só existe nas primeiras
+   * empresas. Em empresa nova o banco recusava TUDO. Aqui o código passa a ser o do cadastro que existe de verdade;
+   * onde o 'comp-1' existe, nada muda. (A separação entre empresas é pelo org_id, não por este campo.)
+   */
+  private async fixCompanyId(client: any, table: string, rows: any[]): Promise<any[]> {
+    if (table !== CONTAJU_TABLES.TITLES && table !== CONTAJU_TABLES.CONTRACTS) return rows;
+    if (!rows.some(r => r.company_id)) return rows;
+    const org = getTabOrg() || 'local';
+    let ids = this.companyIds.get(org);
+    if (!ids) {
+      const { data, error } = await client.from(CONTAJU_TABLES.COMPANIES).select('id');
+      if (error || !data) return rows;
+      ids = new Set<string>(data.map((x: any) => String(x.id)));
+      if (ids.size > 0) this.companyIds.set(org, ids);
+    }
+    const known = ids;
+    const own = storage.getCompany().id;
+    const valid = known.has(own) ? own : (Array.from(known)[0] || null);
+    return rows.map(r => (r.company_id && !known.has(r.company_id) ? { ...r, company_id: valid } : r));
+  }
+
   /** Anota na nuvem que o registro foi apagado: nenhum aparelho com cópia velha consegue recriá-lo depois. */
   private async markDeleted(client: any, table: string, ids: string[]): Promise<void> {
     if (!ids || ids.length === 0) return;
@@ -2398,7 +2441,7 @@ class SupabaseSyncService {
   }
 
   private async pushDelta(client: any, table: string, rows: any[], label: string, errors: string[]): Promise<boolean> {
-    const { changed, mark } = this.deltaOf(table, rows);
+    const { changed, mark } = this.deltaOf(table, await this.fixCompanyId(client, table, rows));
     let allOk = true;
     for (const chunk of this.chunkArray(changed, 100)) {
       const { error } = await client.from(table).upsert(chunk.map(c => c.row), { onConflict: 'id' });
@@ -2434,8 +2477,30 @@ class SupabaseSyncService {
             ? await client.from(table).upsert([item.row], { onConflict: 'id' })
             : await client.from(table).upsert([{ ...item.row, sale_id: null }], { onConflict: 'id' });
         }
+        // Contrato ou venda recusados porque o cliente ainda não chegou na nuvem: sobe o cliente e tenta de novo.
+        const refused = (re: RegExp, code = '23503') => !!r.error && (r.error as any).code === code && re.test(String(r.error.message || ''));
+        const retry = async (row: any) => { r = await client.from(table).upsert([row], { onConflict: 'id' }); };
+        if (refused(/customer_id_fkey/) && item.row.customer_id
+          && await this.ensureCounterpartyInCloud(client, String(item.row.customer_id))) await retry(item.row);
+        // Venda ou título recusados porque o contrato ainda não chegou na nuvem: sobe o contrato antes.
+        if (refused(/contract_id_fkey/) && item.row.contract_id
+          && await this.ensureContractInCloud(client, String(item.row.contract_id))) await retry(item.row);
+        // Número repetido (contrato ou venda com o mesmo número de outro): grava com um final -2, -3... em vez de perder.
+        const numberCol = table === CONTAJU_TABLES.CONTRACTS ? 'contract_number' : table === CONTAJU_TABLES.SALES ? 'sale_number' : '';
+        for (let i = 2; numberCol && i <= 30 && refused(/(contract|sale)_number_key/, '23505'); i++) {
+          await retry({ ...item.row, [numberCol]: `${item.row[numberCol]}-${i}` });
+        }
+        // Extrato ligado a uma movimentação que já foi enviada e não existe mais na nuvem (apagada): solta só a ligação.
+        if (table === CONTAJU_TABLES.STATEMENTS && refused(/matched_movement_id_fkey/)
+          && (this.sigMap(CONTAJU_TABLES.MOVEMENTS).has(String(item.row.matched_movement_id))
+            || !storage.getMovements().some(m => m.id === item.row.matched_movement_id))) {
+          await retry({ ...item.row, matched_movement_id: null });
+        }
         if (r.error) {
           bad++;
+          if (!firstMsg && refused(/customer_id_fkey/)) {
+            firstMsg = `o cliente ligado a ele foi excluído (${String(item.row.contract_number || item.row.sale_number || item.row.id).slice(0, 60)})`;
+          }
           if (!firstMsg) {
             const ref = item.row.sale_number || item.row.title_number || item.row.description || item.row.id;
             firstMsg = `${r.error.message} (${String(ref).slice(0, 60)})`;
