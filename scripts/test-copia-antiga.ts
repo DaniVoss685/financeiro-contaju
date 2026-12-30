@@ -91,6 +91,16 @@ const check = (ok: boolean, msg: string) => { console.log(`${ok ? 'OK  ' : 'FALH
   check(!!d.contaju_contracts?.some(c => c.id === 'c9') && !!d.contaju_sales?.some(c => c.id === 's9') && !!d.contaju_titles?.some(c => c.id === 't9'), 'o que saiu da tela ficou guardado à parte');
   check(!!JSON.parse(storage.exportFullBackup()).data.DESCARTADOS?.contaju_contracts, 'e vai junto no Exportar backup');
 
+  // a despesa digitada só no computador 2 já foi recuperada na nuvem com outro final no código
+  const ts = 1798482348022;
+  const desp = (id: string, n: string) => ({ ...tit(id, '', undefined, '', 'PAGAR'), titleNumber: n });
+  for (const n of [1, 2]) T('contaju_financial_titles').push({ ...T('contaju_financial_titles').find(t => t.id === 't1'), id: `tit-${ts}-${n}-${n === 1 ? 758 : 0}`, type: 'PAGAR', title_number: `PAG-4104 - ${n}`, sale_id: null, contract_id: null, counterparty_id: null });
+  const antes = T('contaju_financial_titles').length;
+  await abrir({ c: [], s: [], t: [desp(`tit-${ts}-1-758`, 'PAG-4104 - 1'), desp(`tit-${ts + 1}-2-431`, 'PAG-4104 - 2'), desp('tit-1798499999999-2-431', 'PAG-4104 - 2')] });
+  const pagar = lista('contaju_titles').filter(t => /^PAG-4104/.test(t.titleNumber));
+  check(pagar.length === 3 && !pagar.some(t => t.id === `tit-${ts + 1}-2-431`), 'despesa recuperada não entra em dobro quando o computador 2 abre');
+  check(T('contaju_financial_titles').length === antes + 1 && T('contaju_financial_titles').some(t => t.id === 'tit-1798499999999-2-431'), 'lançamento parecido, mas digitado em outro momento, continua subindo');
+
   console.log(failures === 0 ? '\nTUDO CERTO' : `\n${failures} FALHA(S)`);
   process.exit(failures === 0 ? 0 : 1);
 })().catch(e => { console.error(e); process.exit(2); });

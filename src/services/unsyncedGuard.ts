@@ -170,6 +170,28 @@ export function clearStash(org: string = cacheOrg()): void {
   emit();
 }
 
+// ------------------------------ mesmo lançamento com outro código ------------------------------
+const launchOf = (t: any): { key: string; ts: number } | null => {
+  const m = /^tit-(\d{13})-(\d+)-\d+$/.exec(String(t?.id || ''));
+  return m && t?.titleNumber ? { key: `${t.type}|${t.titleNumber}|${m[2]}`, ts: Number(m[1]) } : null;
+};
+/**
+ * Reconhece o MESMO lançamento gravado com outro final no código (ex.: recuperado pelo suporte enquanto o computador
+ * que o digitou estava desligado): mesmo número, mesma parcela e digitado no mesmo segundo. Lançamentos parecidos
+ * feitos em momentos diferentes não casam.
+ */
+export function sameLaunchMatcher(cloudTitles: any[]): (local: any) => boolean {
+  const byKey = new Map<string, number[]>();
+  for (const t of cloudTitles || []) {
+    const l = launchOf(t);
+    if (l) byKey.set(l.key, [...(byKey.get(l.key) || []), l.ts]);
+  }
+  return local => {
+    const l = launchOf(local);
+    return !!l && (byKey.get(l.key) || []).some(ts => Math.abs(ts - l.ts) < 1000);
+  };
+}
+
 // ------------------------------ o que já esteve na nuvem ------------------------------
 // Lista de ids que vieram na última leitura completa de cada tabela. Serve para distinguir, entre os registros
 // que só existem no aparelho, o que é novo (nunca esteve na nuvem: tem que subir) do que foi apagado em outro

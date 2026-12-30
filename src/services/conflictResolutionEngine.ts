@@ -1,3 +1,4 @@
+import { sameLaunchMatcher } from './unsyncedGuard';
 import { FinancialTitle, Settlement, TitleSettlementState, AuditLogEntry } from '../types';
 import { storage } from './storageService';
 
@@ -270,6 +271,7 @@ export class ConflictResolutionEngine {
     localTitles.forEach(t => t?.id && localMap.set(t.id, t));
     remoteTitles.forEach(t => t?.id && remoteMap.set(t.id, t));
 
+    const alreadyInCloud = sameLaunchMatcher(remoteTitles);
     // Todos os IDs presentes em local ou remoto
     const allIds = new Set([...Array.from(localMap.keys()), ...Array.from(remoteMap.keys())]);
 
@@ -279,6 +281,9 @@ export class ConflictResolutionEngine {
 
       if (local && !remote && wasInCloud && wasInCloud.has(id)) {
         // Já esteve na nuvem e não está mais: foi apagado em outro aparelho. Não volta.
+        continue;
+      } else if (local && !remote && alreadyInCloud(local)) {
+        // O mesmo lançamento já está na nuvem com outro código: não entra em dobro
         continue;
       } else if (local && !remote) {
         // Título existe apenas localmente (criado offline ou ainda não subiu)

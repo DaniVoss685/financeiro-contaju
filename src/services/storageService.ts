@@ -66,7 +66,7 @@ import {
 import { INITIAL_RECONCILIATION_RULES } from '../data/reconciliationRulesData';
 import { INITIAL_AGENT_DEFINITIONS } from '../data/initialAgentsData';
 import { advanceCompetence, addMonthsSafe } from '../utils/dateUtils';
-import { SYNC_KEYS, readCloudIds, readDeletedIds, readStash, unionById, hasUnsynced, lastSyncOk, flushUnsynced, rowTime, keepDiscarded, readDiscarded } from './unsyncedGuard';
+import { SYNC_KEYS, readCloudIds, readDeletedIds, readStash, unionById, hasUnsynced, lastSyncOk, flushUnsynced, rowTime, keepDiscarded, readDiscarded, sameLaunchMatcher } from './unsyncedGuard';
 
 const STORAGE_KEYS = {
   AGENT_DEFINITIONS: 'contaju_agent_definitions',
@@ -3804,6 +3804,7 @@ class StorageService {
         const byId = new Map<string, any>(cloud.map(r => [String(r.id), r]));
         const known = Array.isArray(knownBefore[key]) ? new Set(knownBefore[key].map(String)) : null;
         const gone = new Set((readDeletedIds()[key] || []).map(String));
+        const alreadyInCloud = key === STORAGE_KEYS.TITLES ? sameLaunchMatcher(cloud) : () => false;
         const extra: any[] = [];
         const newer: any[] = [];
         for (const r of local) {
@@ -3814,7 +3815,10 @@ class StorageService {
             continue;
           }
           const c = byId.get(String(r.id));
-          if (!c) {
+          if (!c && alreadyInCloud(r)) {
+            // Mesmo lançamento já está na nuvem com outro código: não entra em dobro, mas a cópia fica guardada
+            (discarded[key] = discarded[key] || []).push(r);
+          } else if (!c) {
             if (known) {
               // Sabemos o que estava na nuvem: se este registro estava lá e sumiu, foi apagado em outro aparelho
               // (não volta); se nunca esteve, é novo deste aparelho e precisa subir, não importa a data.
