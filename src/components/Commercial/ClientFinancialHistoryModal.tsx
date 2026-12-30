@@ -117,14 +117,14 @@ export const ClientFinancialHistoryModal: React.FC<ClientFinancialHistoryModalPr
 
   // Delays (Títulos em atraso)
   const delayedTitles = useMemo(() => {
-    return filteredTitles.filter(t => t.balancePrincipal > 0 && t.dueDate < today);
+    return filteredTitles.filter(t => t.documentState !== 'CANCELADO' && t.balancePrincipal > 0 && t.dueDate < today);
   }, [filteredTitles, today]);
 
   // Client Metrics
   const metrics = useMemo(() => {
     const totalInvoiced = filteredTitles.reduce((acc, t) => acc + t.originalAmount, 0);
     const totalReceived = filteredSettlements.reduce((acc, s) => acc + s.components.netFinancialAmount, 0);
-    const openBalance = filteredTitles.reduce((acc, t) => acc + t.balancePrincipal, 0);
+    const openBalance = filteredTitles.filter(t => t.documentState !== 'CANCELADO').reduce((acc, t) => acc + t.balancePrincipal, 0);
     const overdueBalance = delayedTitles.reduce((acc, t) => acc + t.balancePrincipal, 0);
     
     // Average days of delay for overdue titles

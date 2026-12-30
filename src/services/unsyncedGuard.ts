@@ -117,7 +117,12 @@ export function clearDirty(org: string = cacheOrg()): void {
 }
 
 // ------------------------------ reserva antes de limpar o aparelho ------------------------------
-const rowTime = (r: any): string => String(r?.updatedAt || r?.createdAt || r?.date || '');
+const toMs = (v: any): number => { const n = Date.parse(String(v || '')); return Number.isNaN(n) ? 0 : n; };
+/**
+ * Momento da última alteração, em número. Comparar as datas como TEXTO dava errado: o aparelho grava "...20.980Z" e o
+ * banco devolve "...20.98+00:00" para o mesmo instante, e a cópia velha do aparelho parecia mais nova que a nuvem.
+ */
+export const rowTime = (r: any): number => toMs(r?.updatedAt || r?.createdAt || r?.date);
 
 /** União por id: a linha mais nova vence; linhas só de um dos lados entram. */
 export function unionById(a: any[], b: any[]): any[] {
@@ -138,7 +143,7 @@ export function unionById(a: any[], b: any[]): any[] {
 export function stashLocalBeforePurge(): void {
   try {
     const org = cacheOrg();
-    const lastOk = localStorage.getItem(`${LAST_OK_KEY}_${org}`) || '';
+    const lastOk = toMs(localStorage.getItem(`${LAST_OK_KEY}_${org}`));
     const dirty = hasDirty(org);
     const prev = JSON.parse(localStorage.getItem(stashKey(org)) || '{}') as Record<string, any[]>;
     let any = false;
@@ -190,11 +195,30 @@ export function writeDeletedIds(byKey: Record<string, string[]>, org: string = c
   try { localStorage.setItem(deletedKey(org), JSON.stringify(byKey)); } catch { /* sem espaço */ }
 }
 
+// Registros que a nuvem mandou descartar sem nunca terem chegado lá: ficam guardados à parte neste aparelho
+// (vão junto no "Exportar backup"). Assim nenhuma digitação some sem deixar cópia.
+const discardedKey = (org: string) => `contaju_descartados_${org}`;
+export function readDiscarded(org: string = cacheOrg()): Record<string, any[]> {
+  try { return JSON.parse(localStorage.getItem(discardedKey(org)) || '{}'); } catch { return {}; }
+}
+export function keepDiscarded(byKey: Record<string, any[]>, org: string = cacheOrg()): void {
+  try {
+    const cur = readDiscarded(org);
+    let any = false;
+    for (const [key, rows] of Object.entries(byKey)) {
+      if (!rows.length) continue;
+      cur[key] = unionById(cur[key] || [], rows);
+      any = true;
+    }
+    if (any) localStorage.setItem(discardedKey(org), JSON.stringify(cur));
+  } catch { /* sem espaço: segue */ }
+}
+
 export function markSyncedOk(): void {
   try { localStorage.setItem(`${LAST_OK_KEY}_${cacheOrg()}`, new Date().toISOString()); } catch { /* ignora */ }
 }
-export function lastSyncOk(): string {
-  try { return localStorage.getItem(`${LAST_OK_KEY}_${cacheOrg()}`) || ''; } catch { return ''; }
+export function lastSyncOk(): number {
+  try { return toMs(localStorage.getItem(`${LAST_OK_KEY}_${cacheOrg()}`)); } catch { return 0; }
 }
 
 // ------------------------------ reenvio ------------------------------

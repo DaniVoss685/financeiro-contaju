@@ -208,7 +208,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ initialSearch = '' }) 
 
   // Client metrics and KPIs
   const clientMetrics = FinancialEngine.calculateClientMetrics();
-  const totalOpenReceivables = titles.reduce((acc, t) => acc + t.balancePrincipal, 0);
+  // Parcela de contrato cancelado mantém o valor original, mas não é dinheiro a receber
+  const openTitles = titles.filter(t => t.documentState !== 'CANCELADO');
+  const totalOpenReceivables = openTitles.reduce((acc, t) => acc + t.balancePrincipal, 0);
 
   const [formData, setFormData] = useState<Partial<Counterparty>>({
     name: '',
@@ -317,7 +319,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ initialSearch = '' }) 
       const activeContracts = clientContracts.filter(c => c.status === 'ATIVO');
       const clientMRR = activeContracts.reduce((sum, c) => sum + (c.monthlyTotal || 0), 0);
       const clientOpenReceivables = titles
-        .filter(t => t.counterpartyId === client.id && t.balancePrincipal > 0)
+        .filter(t => t.counterpartyId === client.id && t.documentState !== 'CANCELADO' && t.balancePrincipal > 0)
         .reduce((sum, t) => sum + t.balancePrincipal, 0);
 
       return {
@@ -488,7 +490,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ initialSearch = '' }) 
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
               {clients.map(client => {
-                const clientTitles = titles.filter(t => t.counterpartyId === client.id);
+                const clientTitles = openTitles.filter(t => t.counterpartyId === client.id);
                 const openBalance = clientTitles.reduce((acc, t) => acc + t.balancePrincipal, 0);
                 const clientContracts = contracts.filter(c => c.customerId === client.id);
                 const activeContracts = clientContracts.filter(c => c.status === 'ATIVO');

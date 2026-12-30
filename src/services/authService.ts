@@ -74,7 +74,7 @@ export function purgeLocalData(): void {
   const toRemove: string[] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
-    if (k && k.startsWith('contaju_') && !KEEP_KEYS.has(k) && !k.startsWith('sb-') && !k.startsWith('contaju_dirty_') && !k.startsWith('contaju_unsynced_') && !k.startsWith('contaju_last_sync_ok_')) toRemove.push(k);
+    if (k && k.startsWith('contaju_') && !KEEP_KEYS.has(k) && !k.startsWith('sb-') && !k.startsWith('contaju_dirty_') && !k.startsWith('contaju_unsynced_') && !k.startsWith('contaju_last_sync_ok_') && !k.startsWith('contaju_descartados_')) toRemove.push(k);
   }
   toRemove.forEach(k => localStorage.removeItem(k));
   // Limpa também a memória da página e a cópia de segurança do navegador (IndexedDB)

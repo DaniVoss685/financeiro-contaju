@@ -162,7 +162,7 @@ export const SuppliersView: React.FC = () => {
             <tbody className="divide-y divide-slate-100">
               {filtered.map(s => {
                 const openBalance = titles
-                  .filter(t => t.counterpartyId === s.id && t.type === 'PAGAR')
+                  .filter(t => t.counterpartyId === s.id && t.type === 'PAGAR' && t.documentState !== 'CANCELADO')
                   .reduce((acc, t) => acc + t.balancePrincipal, 0);
 
                 return (

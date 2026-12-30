@@ -5,6 +5,7 @@ import { storage } from '../../services/storageService';
 
 /**
  * Avisa quando a sessão venceu ou quando há dados que ainda não chegaram na nuvem.
+ * Fica no topo da página, dentro do conteúdo: nunca cobre botão de salvar nem janela aberta.
  * Nada some: os dados ficam guardados neste aparelho e são enviados quando o acesso voltar.
  */
 export const SyncGuardNotice: React.FC = () => {
@@ -34,9 +35,9 @@ export const SyncGuardNotice: React.FC = () => {
   if (status.sessionExpired) {
     // Aviso sem bloquear a tela: o login deste aparelho venceu; os lançamentos ficam guardados e sobem ao entrar de novo
     return (
-      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[70] max-w-[92vw] flex flex-wrap items-center gap-3 rounded-xl border border-[var(--gold-edge)] bg-[var(--surface-card)] shadow-xl px-4 py-3 text-sm" role="alert">
+      <div className="sticky top-0 z-20 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--gold-edge)] bg-[var(--surface-card)] shadow-sm px-4 py-3 text-sm" role="alert">
         <ShieldAlert className="w-4 h-4 text-[var(--brand-gold)] shrink-0" />
-        <span className="text-[var(--text-primary)]">
+        <span className="flex-1 min-w-[220px] text-[var(--text-primary)]">
           O login deste aparelho venceu. Seus lançamentos estão guardados aqui e sobem assim que você entrar de novo.
           {retryMsg && <span className="block text-xs text-rose-500 mt-0.5">{retryMsg}</span>}
         </span>
@@ -51,9 +52,9 @@ export const SyncGuardNotice: React.FC = () => {
   }
 
   return (
-    <div role="alert" className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[70] max-w-[92vw] flex items-center gap-3 rounded-xl border border-rose-500/50 bg-[var(--surface-card)] shadow-xl px-4 py-3 text-sm">
+    <div role="alert" className="sticky top-0 z-20 flex flex-wrap items-center gap-3 rounded-xl border border-rose-500/50 bg-[var(--surface-card)] shadow-sm px-4 py-3 text-sm">
       <CloudOff className="w-4 h-4 text-rose-500 shrink-0" />
-      <span className="text-[var(--text-primary)]">
+      <span className="flex-1 min-w-[220px] text-[var(--text-primary)]">
         Não foi possível salvar o último lançamento na nuvem (sem internet ou o banco não aceitou). O sistema está tentando de novo sozinho — não feche esta tela até este aviso sumir.
         {retryMsg && <span className="block text-xs text-rose-500 mt-0.5">{retryMsg}</span>}
       </span>

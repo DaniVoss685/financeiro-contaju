@@ -66,7 +66,7 @@ import {
 import { INITIAL_RECONCILIATION_RULES } from '../data/reconciliationRulesData';
 import { INITIAL_AGENT_DEFINITIONS } from '../data/initialAgentsData';
 import { advanceCompetence, addMonthsSafe } from '../utils/dateUtils';
-import { SYNC_KEYS, readCloudIds, readDeletedIds, readStash, unionById, hasUnsynced, lastSyncOk, flushUnsynced } from './unsyncedGuard';
+import { SYNC_KEYS, readCloudIds, readDeletedIds, readStash, unionById, hasUnsynced, lastSyncOk, flushUnsynced, rowTime, keepDiscarded, readDiscarded } from './unsyncedGuard';
 
 const STORAGE_KEYS = {
   AGENT_DEFINITIONS: 'contaju_agent_definitions',
@@ -3223,6 +3223,9 @@ class StorageService {
         // ignore
       }
     }
+    // Registros que saíram da tela sem nunca terem chegado à nuvem também vão na cópia
+    const discarded = readDiscarded();
+    if (Object.keys(discarded).length > 0) rawData.DESCARTADOS = discarded;
 
     const company = this.getCompany();
     const titles = this.getTitles();
@@ -3789,7 +3792,7 @@ class StorageService {
     try {
       const pending = hasUnsynced();
       const lastOk = lastSyncOk();
-      const rowTime = (r: any): string => String(r?.updatedAt || r?.createdAt || '');
+      const discarded: Record<string, any[]> = {};
       let restored = 0;
       const touchedTitles = new Set<string>();
       // Baixas primeiro, títulos depois (a situação do título é recalculada pelas baixas restauradas)
@@ -3805,7 +3808,11 @@ class StorageService {
         const newer: any[] = [];
         for (const r of local) {
           if (!r || r.id == null) continue;
-          if (gone.has(String(r.id))) continue; // apagado em algum aparelho: não volta
+          if (gone.has(String(r.id))) { // apagado em algum aparelho: não volta
+            // Se nunca chegou à nuvem, esta era a única cópia: guarda à parte antes de tirar da tela
+            if (!known || !known.has(String(r.id))) (discarded[key] = discarded[key] || []).push(r);
+            continue;
+          }
           const c = byId.get(String(r.id));
           if (!c) {
             if (known) {
@@ -3827,6 +3834,7 @@ class StorageService {
         restored += extra.length + newer.length;
         if (key === STORAGE_KEYS.SETTLEMENTS) extra.forEach(r => r?.titleId && touchedTitles.add(String(r.titleId)));
       }
+      keepDiscarded(discarded);
       // Baixa que só existia aqui voltou: a situação do título acompanha as baixas (senão ficaria "em aberto" com baixa)
       if (touchedTitles.size > 0) {
         const setts = (this.get<any[]>(STORAGE_KEYS.SETTLEMENTS, []) as any[]) || [];

@@ -572,6 +572,8 @@ function AppContent() {
           isFocusMode ? 'p-3 sm:p-6' : 'px-4 py-5 sm:px-6 sm:py-6 lg:px-8 lg:py-8 pb-24 lg:pb-10'
         }`}>
           <div className="w-full max-w-[1600px] mx-auto min-w-0 space-y-6">
+            {/* Aviso de acesso vencido / dados ainda não enviados à nuvem */}
+            <SyncGuardNotice />
             {isConsultant() && (getOrgs().find(o => o.id === getActiveOrgId())?.role === 'CONSULTOR') && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--gold-edge)] bg-[var(--brand-gold-soft)] px-4 py-3 text-sm">
                 <span>Você está vendo a empresa <strong>{getOrgs().find(o => o.id === getActiveOrgId())?.name}</strong> como consultor.</span>
@@ -655,9 +657,6 @@ function AppContent() {
 
       {/* Sistema Global de Notificações (Toast) */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-
-      {/* Aviso de acesso vencido / dados ainda não enviados à nuvem */}
-      <SyncGuardNotice />
 
       {/* Calculadora Flutuante e Minimizável do Sistema */}
       <FloatingCalculator
